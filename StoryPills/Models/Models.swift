@@ -94,6 +94,9 @@ struct Chapter {
     let title: String
     let kicker: String
     let text: [String]
+    /// Short recap the backend sends back; passed to the AI as memory for later chapters.
+    var summary: String = ""
+    var events: [String] = []
 }
 
 struct ChapterSummary {

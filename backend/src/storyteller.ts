@@ -1,0 +1,131 @@
+// The only file that talks to the AI provider (README rule NFR-M2).
+// To switch providers later, rewrite this file and keep the exported functions the same.
+import Anthropic from "@anthropic-ai/sdk";
+import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
+import { z } from "zod";
+
+// Reads ANTHROPIC_API_KEY from the environment (see .env.example).
+const client = new Anthropic();
+
+const MODEL = process.env.STORY_MODEL ?? "claude-haiku-5-5";
+const EFFORT = (process.env.STORY_EFFORT ?? "medium") as "low" | "medium" | "high";
+// Models that can automatically retry on a fallback model if a safety check declines.
+// Haiku does not support this, so a declined request just returns a refusal.
+const SUPPORTS_FALLBACK = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2"].includes(MODEL);
+const WORDS_PER_CHAPTER = Number(process.env.WORDS_PER_CHAPTER ?? 800);
+
+export const GENRES = ["Mystery", "Romance", "Horror", "Fantasy", "Humor", "Adventure"] as const;
+export type Genre = (typeof GENRES)[number];
+
+const SYSTEM_PROMPT = `You are the storyteller for Story Pill, a mobile reading app for adults aged 18 to 35.
+Readers build a story one chapter at a time. After each chapter they pick a genre "pill"
+(Mystery, Romance, Horror, Fantasy, Humor or Adventure) and the next chapter turns the story
+in that direction while keeping the same characters, setting and facts.
+
+How to write:
+- Vivid, readable literary prose for a phone screen: short paragraphs of 2 to 4 sentences.
+- Keep names, relationships, and established facts consistent with what came before.
+- Lean clearly into the requested genre for the chapter, without abandoning earlier threads.
+- Content stays PG-13: no graphic sexual content, no gratuitous gore, no hate.
+- Every story must reach a real, satisfying ending on its final chapter.
+- If a reader's topic is not suitable for this app, write a gentle, safe story inspired by
+  the harmless parts of it instead.`;
+
+// ---------- Story concepts (title + summary + opening scene) ----------
+
+const ConceptSchema = z.object({
+  title: z.string().describe("Evocative title, 2 to 6 words"),
+  description: z.string().describe("One-sentence hook, under 25 words"),
+  opening: z.string().describe("The first 2 to 3 sentences of the story, under 60 words"),
+  motif: z.enum(["letter", "moon", "door", "map"]).describe("Icon that best fits the story"),
+  tags: z.array(z.string()).describe("2 to 4 short lowercase tags"),
+});
+const ConceptListSchema = z.object({ concepts: z.array(ConceptSchema) });
+
+export type StoryConcept = z.infer<typeof ConceptSchema>;
+
+export async function generateConcepts(genre: Genre, topic: string | null, count = 4): Promise<StoryConcept[]> {
+  const idea = topic
+    ? `The reader typed this topic: """${topic}"""`
+    : "The reader tapped Surprise Me, so invent fresh, varied premises.";
+  const result = await ask(
+    `${idea}\nStarting genre: ${genre}.\nWrite ${count} different story concepts.`,
+    ConceptListSchema,
+    2000,
+  );
+  return result.concepts.slice(0, count);
+}
+
+// ---------- Chapters ----------
+
+const ChapterSchema = z.object({
+  title: z.string().describe("Chapter title, 2 to 7 words"),
+  kicker: z.string().describe("Short teaser line shown under the title, under 8 words"),
+  paragraphs: z.array(z.string()).describe("The chapter text, one entry per paragraph"),
+  summary: z.string().describe("2 to 3 sentence recap of this chapter, used as memory for later chapters"),
+  events: z.array(z.string()).describe("The 3 key moments of this chapter, one short sentence each"),
+});
+
+export type ChapterOut = z.infer<typeof ChapterSchema>;
+
+export interface ChapterRequest {
+  concept: { title: string; description: string; opening: string };
+  genre: Genre; // the pill picked for this chapter
+  chapterNumber: number; // 1-based
+  totalChapters: number;
+  previousChapters: { title: string; summary: string; genre: Genre }[];
+}
+
+export async function generateChapter(req: ChapterRequest): Promise<ChapterOut> {
+  const isFinal = req.chapterNumber >= req.totalChapters;
+  const history = req.previousChapters.length
+    ? req.previousChapters
+        .map((c, i) => `Chapter ${i + 1} (${c.genre}) "${c.title}": ${c.summary}`)
+        .join("\n")
+    : "None yet. This is the first chapter.";
+
+  const prompt = `Story title: ${req.concept.title}
+Premise: ${req.concept.description}
+Opening scene (chapter 1 must begin with these exact sentences): ${req.concept.opening}
+
+Story so far:
+${history}
+
+Write chapter ${req.chapterNumber} of ${req.totalChapters}.
+Genre pill for this chapter: ${req.genre}.
+Length: about ${WORDS_PER_CHAPTER} words.
+${
+  isFinal
+    ? "This is the FINAL chapter: resolve the main conflict and give the story a clear ending."
+    : "End the chapter on a hook that could go in any genre direction. Do not end the story yet."
+}`;
+
+  return ask(prompt, ChapterSchema, 16000);
+}
+
+// ---------- Shared Claude call ----------
+
+export class StoryRefusedError extends Error {}
+
+async function ask<T extends z.ZodType>(prompt: string, schema: T, maxTokens: number): Promise<z.infer<T>> {
+  const response = await client.beta.messages.parse({
+    model: MODEL,
+    max_tokens: maxTokens,
+    system: SYSTEM_PROMPT,
+    messages: [{ role: "user", content: prompt }],
+    output_config: { effort: EFFORT, format: betaZodOutputFormat(schema) },
+    ...(SUPPORTS_FALLBACK ? { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const } : {}),
+  });
+
+  console.log(
+    `[claude] ${response.model} in=${response.usage.input_tokens} out=${response.usage.output_tokens} stop=${response.stop_reason}`,
+  );
+
+  if (response.stop_reason === "refusal") {
+    throw new StoryRefusedError("The AI declined to write this story. Try a different topic.");
+  }
+  if (response.stop_reason === "max_tokens" || !response.parsed_output) {
+    throw new Error(`Story generation did not finish (stop_reason=${response.stop_reason})`);
+  }
+  return response.parsed_output;
+}

@@ -50,12 +50,18 @@ final class AppState: ObservableObject {
     @Published var selectedBook = SampleData.libraryBooks[0]
     @Published var journeyBack: Screen = .ending
     @Published var journeyCompleted = true
+    /// Chapters written by the backend for the current story (index 0 = chapter 1).
+    @Published var storyChapters: [Chapter] = []
+    /// Set when the backend fails; the loading screens show it with Try Again.
+    @Published var storyError: String?
 
     @AppStorage("story-pills-light-theme") var lightTheme = false
 
     private let authKey = "story-pills-auth"
     private let onboardingKey = "story-pills-onboarding"
     private var pendingTask: Task<Void, Never>?
+    private var conceptTask: Task<StoryConcept, Error>?
+    private let api = StoryAPI.shared
 
     init() {
         let defaults = UserDefaults.standard
@@ -74,16 +80,69 @@ final class AppState: ObservableObject {
         scheduleAutoAdvance(for: next)
     }
 
-    /// Loading screens advance automatically after 2.3s, as in the prototype.
+    /// Loading screens ask the backend for the next chapter, then open the reader.
     private func scheduleAutoAdvance(for next: Screen) {
         pendingTask?.cancel()
         guard next == .storyLoading || next == .generating else { return }
+        storyError = nil
         pendingTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 2_300_000_000)
-            guard let self, !Task.isCancelled, self.screen == next else { return }
-            if next == .storyLoading { self.chapter = 1 } else { self.chapter += 1 }
-            self.go(.reading)
+            guard let self else { return }
+            do {
+                let number = next == .storyLoading ? 1 : self.chapter + 1
+                if number == 1 { self.storyChapters = [] }
+                let written = try await self.writeChapter(number)
+                guard !Task.isCancelled, self.screen == next else { return }
+                self.storyChapters = Array(self.storyChapters.prefix(number - 1)) + [written]
+                self.chapter = number
+                self.go(.reading)
+            } catch {
+                guard !Task.isCancelled, self.screen == next else { return }
+                self.storyError = error.localizedDescription
+            }
         }
+    }
+
+    private func writeChapter(_ number: Int) async throws -> Chapter {
+        let concept: StoryConcept
+        if let selectedConcept {
+            concept = selectedConcept
+        } else if let conceptTask {
+            concept = try await conceptTask.value
+            selectedConcept = concept
+        } else {
+            throw StoryAPIError.server("Pick a story idea first.")
+        }
+        let chapterGenre = journey.indices.contains(number - 1) ? journey[number - 1] : genre
+        let previous = zip(storyChapters.prefix(number - 1), journey).map { (chapter: $0, genre: $1) }
+        return try await api.chapter(concept: concept, genre: chapterGenre, number: number, total: length.chapters, previous: Array(previous))
+    }
+
+    /// "Try Again" on a loading screen.
+    func retryGeneration() {
+        if selectedConcept == nil { requestConcept() }
+        scheduleAutoAdvance(for: screen)
+    }
+
+    /// "Cancel" on a loading screen.
+    func cancelGeneration() {
+        pendingTask?.cancel()
+        storyError = nil
+        if screen == .storyLoading {
+            go(.storyLength)
+        } else {
+            if journey.count > 1 { journey.removeLast() }
+            go(.pills)
+        }
+    }
+
+    private var pendingTopic: String?
+
+    /// Starts writing the story idea in the background while the reader picks a length.
+    private func requestConcept() {
+        let genre = self.genre
+        let topic = pendingTopic
+        let api = self.api
+        conceptTask = Task { try await api.concept(genre: genre, topic: topic) }
     }
 
     // MARK: Auth
@@ -119,24 +178,14 @@ final class AppState: ObservableObject {
     }
 
     func startFromTopic(_ topic: String, surprise: Bool = false) {
-        let clean = topic.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: ".!?"))
-        let nextBatch = surprise ? searchBatch + 1 : 0
-        let concept: StoryConcept
-        if surprise {
-            concept = SampleData.searchConcepts(genre.name, batch: nextBatch)[0]
-        } else {
-            let motif: Motif = genre == .romance ? .letter : (genre == .mystery || genre == .horror) ? .door : .moon
-            concept = StoryConcept(
-                title: "\(genre.name): \(clean.split(separator: " ").prefix(5).joined(separator: " "))",
-                description: "A \(genre.name.lowercased()) story created from your idea: \(clean).",
-                opening: "\(clean). That was the moment everything began to change.",
-                motif: motif,
-                tags: [genre.name.lowercased(), clean.lowercased()]
-            )
-        }
+        let clean = topic.trimmingCharacters(in: .whitespacesAndNewlines)
         searchQuery = surprise ? "surprise" : topic
-        searchBatch = nextBatch
-        selectedConcept = concept
+        searchBatch = surprise ? searchBatch + 1 : 0
+        // The backend writes the title, summary and opening while the reader picks a length.
+        selectedConcept = nil
+        pendingTopic = surprise || clean.isEmpty ? nil : clean
+        requestConcept()
+        storyChapters = []
         journey = [genre]
         chapter = 1
         go(.storyLength)
@@ -157,6 +206,8 @@ final class AppState: ObservableObject {
         journey = [.mystery]
         genre = .mystery
         selectedConcept = nil
+        conceptTask = nil
+        storyChapters = []
         searchQuery = ""
         go(.home)
     }
@@ -177,6 +228,8 @@ final class AppState: ObservableObject {
 
     func readBook() {
         selectedConcept = nil
+        conceptTask = nil
+        storyChapters = []
         length = selectedBook.id == "letters" ? StoryLength.all[1] : StoryLength.all[0]
         genre = selectedBook.journey[0]
         journey = selectedBook.journey
@@ -193,6 +246,7 @@ final class AppState: ObservableObject {
 
     func readCommunityStory() {
         let story = selectedCommunity
+        storyChapters = []
         selectedConcept = StoryConcept(title: story.title, description: story.summary, opening: story.opening, motif: story.motif, tags: story.genres.map { $0.name.lowercased() })
         genre = story.genres.first ?? .mystery
         journey = story.genres

@@ -252,6 +252,7 @@ struct StoryLoadingView: View {
                     .foregroundStyle(palette.muted)
                 LoadingDots().padding(.top, 6)
             }
+            .storyErrorAlert()
             Spacer()
         }
         .padding(.horizontal, 28)

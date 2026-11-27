@@ -10,6 +10,9 @@ struct ReadingView: View {
     @State private var commentsOpen = false
 
     private var chapterData: Chapter {
+        if app.storyChapters.indices.contains(app.chapter - 1) {
+            return app.storyChapters[app.chapter - 1]
+        }
         if app.chapter == 1, let concept = app.selectedConcept {
             return Chapter(title: concept.title, kicker: "The opening you chose", text: [
                 concept.opening,
@@ -231,6 +234,7 @@ struct GeneratingView: View {
                     .font(Theme.body(14)).foregroundStyle(palette.muted).multilineTextAlignment(.center)
                 LoadingDots().padding(.top, 4)
             }
+            .storyErrorAlert()
             Spacer()
             Label("Your choices make every story unique.", systemImage: "book")
                 .font(Theme.body(13)).foregroundStyle(palette.muted)
@@ -238,6 +242,28 @@ struct GeneratingView: View {
         }
         .padding(.horizontal, 24)
         .padding(.bottom, 16)
+    }
+}
+
+// MARK: - Generation errors
+
+extension View {
+    /// Shows the backend error with Try Again / Cancel (US-14).
+    func storyErrorAlert() -> some View { modifier(StoryErrorAlert()) }
+}
+
+private struct StoryErrorAlert: ViewModifier {
+    @EnvironmentObject private var app: AppState
+
+    func body(content: Content) -> some View {
+        content.alert(
+            "The story got stuck",
+            isPresented: Binding(get: { app.storyError != nil }, set: { if !$0 { app.storyError = nil } }),
+            presenting: app.storyError
+        ) { _ in
+            Button("Try Again") { app.retryGeneration() }
+            Button("Cancel", role: .cancel) { app.cancelGeneration() }
+        } message: { Text($0) }
     }
 }
 

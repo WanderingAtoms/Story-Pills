@@ -4,5 +4,12 @@
 <dict>
 	<key>NSAlarmKitUsageDescription</key>
 	<string>asdfasdf</string>
+	<key>StoryAPIBaseURL</key>
+	<string>http://localhost:3000</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 </dict>
 </plist>
