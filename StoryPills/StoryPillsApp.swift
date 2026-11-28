@@ -8,6 +8,8 @@ struct StoryPillsApp: App {
         WindowGroup {
             RootView()
                 .environmentObject(app)
+                // Email confirmation and password-reset links open the app via storypills://
+                .onOpenURL { url in Task { await app.handleAuthLink(url) } }
         }
     }
 }
@@ -37,6 +39,7 @@ struct RootView: View {
         switch app.screen {
         case .onboarding(let step): OnboardingView(step: max(1, min(step, 3)))
         case .auth: AuthView(initialMode: app.authMode).id(app.authMode)
+        case .newPassword: NewPasswordView()
         case .home: HomeView()
         case .storyIdea: TopicSelectionView()
         case .storyLength: StoryLengthView()

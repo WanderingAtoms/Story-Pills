@@ -1,9 +1,11 @@
 import SwiftUI
+import Supabase
 
 /// Every screen in the prototype. Mirrors the `Screen` union in App.tsx.
 enum Screen: Hashable {
     case onboarding(Int)
     case auth
+    case newPassword     // opened from a password-reset email
     case home            // "length" in the prototype: genre picker + community row
     case storyIdea
     case storyLength
@@ -54,10 +56,15 @@ final class AppState: ObservableObject {
     @Published var storyChapters: [Chapter] = []
     /// Set when the backend fails; the loading screens show it with Try Again.
     @Published var storyError: String?
+    /// Database id of the story being read, once chapter 1 is saved.
+    @Published var currentStoryID: String?
+    /// The signed-in user's saved stories (Library).
+    @Published var libraryBooks: [LibraryBook] = []
+    @Published var libraryError: String?
+    private var savedStories: [String: StoryAPI.SavedStory] = [:]
 
     @AppStorage("story-pills-light-theme") var lightTheme = false
 
-    private let authKey = "story-pills-auth"
     private let onboardingKey = "story-pills-onboarding"
     private var pendingTask: Task<Void, Never>?
     private var conceptTask: Task<StoryConcept, Error>?
@@ -65,9 +72,9 @@ final class AppState: ObservableObject {
 
     init() {
         let defaults = UserDefaults.standard
-        if let data = defaults.data(forKey: authKey),
-           let saved = try? JSONDecoder().decode(UserProfile.self, from: data) {
-            profile = saved
+        // Supabase keeps the session in the Keychain and refreshes it automatically.
+        if let user = supabase.auth.currentUser {
+            profile = Self.profile(from: user)
             screen = .home
         } else {
             profile = UserProfile(name: "Alex Morgan", email: "alex@example.com")
@@ -113,8 +120,16 @@ final class AppState: ObservableObject {
             throw StoryAPIError.server("Pick a story idea first.")
         }
         let chapterGenre = journey.indices.contains(number - 1) ? journey[number - 1] : genre
-        let previous = zip(storyChapters.prefix(number - 1), journey).map { (chapter: $0, genre: $1) }
-        return try await api.chapter(concept: concept, genre: chapterGenre, number: number, total: length.chapters, previous: Array(previous))
+        let written: StoryAPI.WrittenChapter
+        if number == 1 {
+            written = try await api.startStory(concept: concept, length: length, genre: chapterGenre)
+        } else if let currentStoryID {
+            written = try await api.nextChapter(storyID: currentStoryID, genre: chapterGenre)
+        } else {
+            throw StoryAPIError.server("Community stories can't be continued yet.")
+        }
+        currentStoryID = written.storyId
+        return written.chapter.model
     }
 
     /// "Try Again" on a loading screen.
@@ -153,18 +168,70 @@ final class AppState: ObservableObject {
         go(.auth)
     }
 
-    func authenticate(_ newProfile: UserProfile) {
-        profile = newProfile
-        // Passwords are never persisted. Move this to the Keychain / a real auth service later.
-        if let data = try? JSONEncoder().encode(newProfile) {
-            UserDefaults.standard.set(data, forKey: authKey)
+    /// Where email links send the user. Must be listed under Authentication → URL Configuration
+    /// → Redirect URLs in the Supabase dashboard.
+    static let authRedirect = URL(string: "storypills://auth-callback")!
+    /// Password-reset emails use their own path so the app knows to ask for a new password.
+    static let resetRedirect = URL(string: "storypills://reset-password")!
+
+    /// Creates an account. Returns false when Supabase wants the email confirmed first.
+    func signUp(name: String, email: String, password: String) async throws -> Bool {
+        let response = try await supabase.auth.signUp(email: email, password: password, data: ["name": .string(name)], redirectTo: Self.authRedirect)
+        guard case .session(let session) = response else { return false }
+        finishSignIn(session.user)
+        return true
+    }
+
+    func logIn(email: String, password: String) async throws {
+        let session = try await supabase.auth.signIn(email: email, password: password)
+        finishSignIn(session.user)
+    }
+
+    func sendPasswordReset(email: String) async throws {
+        try await supabase.auth.resetPasswordForEmail(email, redirectTo: Self.resetRedirect)
+    }
+
+    /// Called when a confirmation link opens the app: signs the user straight in.
+    func handleAuthLink(_ url: URL) async {
+        do {
+            let session = try await supabase.auth.session(from: url)
+            if url.host == Self.resetRedirect.host {
+                // Signed in by the reset link; now ask for the new password.
+                profile = Self.profile(from: session.user)
+                go(.newPassword)
+            } else {
+                finishSignIn(session.user)
+            }
+        } catch {
+            // e.g. the link was opened on a different device than the one that signed up.
+            authMode = .login
+            go(.auth)
         }
+    }
+
+    func setNewPassword(_ password: String) async throws {
+        let user = try await supabase.auth.update(user: UserAttributes(password: password))
+        finishSignIn(user)
+    }
+
+    private func finishSignIn(_ user: User) {
+        profile = Self.profile(from: user)
         UserDefaults.standard.set("complete", forKey: onboardingKey)
         go(.home)
     }
 
+    private static func profile(from user: User) -> UserProfile {
+        let email = user.email ?? ""
+        let name = user.userMetadata["name"]?.stringValue ?? email.split(separator: "@").first.map(String.init) ?? "Reader"
+        return UserProfile(name: name, email: email)
+    }
+
     func logout() {
-        UserDefaults.standard.removeObject(forKey: authKey)
+        Task { try? await supabase.auth.signOut() }
+        libraryBooks = []
+        savedStories = [:]
+        currentStoryID = nil
+        storyChapters = []
         authMode = .login
         go(.auth)
     }
@@ -183,6 +250,7 @@ final class AppState: ObservableObject {
         searchBatch = surprise ? searchBatch + 1 : 0
         // The backend writes the title, summary and opening while the reader picks a length.
         selectedConcept = nil
+        currentStoryID = nil
         pendingTopic = surprise || clean.isEmpty ? nil : clean
         requestConcept()
         storyChapters = []
@@ -208,6 +276,7 @@ final class AppState: ObservableObject {
         selectedConcept = nil
         conceptTask = nil
         storyChapters = []
+        currentStoryID = nil
         searchQuery = ""
         go(.home)
     }
@@ -226,15 +295,36 @@ final class AppState: ObservableObject {
         go(.journey)
     }
 
-    func readBook() {
-        selectedConcept = nil
-        conceptTask = nil
-        storyChapters = []
-        length = selectedBook.id == "letters" ? StoryLength.all[1] : StoryLength.all[0]
-        genre = selectedBook.journey[0]
-        journey = selectedBook.journey
-        chapter = selectedBook.status == .completed ? 1 : 2
-        go(.reading)
+    func loadLibrary() async {
+        do {
+            let stories = try await api.library()
+            savedStories = Dictionary(uniqueKeysWithValues: stories.map { ($0.id, $0) })
+            libraryBooks = stories.filter { !$0.journey.isEmpty }.map(\.book)
+            libraryError = nil
+        } catch {
+            libraryError = error.localizedDescription
+        }
+    }
+
+    /// Opens a saved story: completed stories start at chapter 1, in-progress ones at the latest chapter.
+    func readBook() async {
+        guard let saved = savedStories[selectedBook.id] else { return }
+        do {
+            let chapters = try await api.chapters(storyID: saved.id)
+            guard !chapters.isEmpty else { return }
+            pendingTask?.cancel()
+            conceptTask = nil
+            currentStoryID = saved.id
+            selectedConcept = saved.concept
+            length = saved.length
+            journey = selectedBook.journey
+            genre = journey.last ?? .mystery
+            storyChapters = chapters
+            chapter = selectedBook.status == .completed ? 1 : chapters.count
+            go(.reading)
+        } catch {
+            libraryError = error.localizedDescription
+        }
     }
 
     // MARK: Community
@@ -247,6 +337,7 @@ final class AppState: ObservableObject {
     func readCommunityStory() {
         let story = selectedCommunity
         storyChapters = []
+        currentStoryID = nil
         selectedConcept = StoryConcept(title: story.title, description: story.summary, opening: story.opening, motif: story.motif, tags: story.genres.map { $0.name.lowercased() })
         genre = story.genres.first ?? .mystery
         journey = story.genres

@@ -4,12 +4,20 @@
 <dict>
 	<key>NSAlarmKitUsageDescription</key>
 	<string>asdfasdf</string>
-	<key>StoryAPIBaseURL</key>
-	<string>http://localhost:3000</string>
-	<key>NSAppTransportSecurity</key>
-	<dict>
-		<key>NSAllowsLocalNetworking</key>
-		<true/>
-	</dict>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>Supabase auth links</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>storypills</string>
+			</array>
+		</dict>
+	</array>
+	<key>SupabaseURL</key>
+	<string>https://lzwtalryptwqltujohzf.supabase.co</string>
+	<key>SupabaseKey</key>
+	<string>sb_publishable_-sZayFdCS403yWCd_uXVGw_BNsfK4k_</string>
 </dict>
 </plist>

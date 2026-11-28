@@ -8,8 +8,11 @@ struct LibraryView: View {
     @State private var filter = "All"
     private let filters = ["All", "In Progress", "Completed"]
 
+    /// The most recently read in-progress story, shown as the big card.
+    private var featured: LibraryBook? { app.libraryBooks.first { $0.status == .inProgress } }
+
     private var visibleBooks: [LibraryBook] {
-        filter == "All" ? SampleData.libraryBooks : SampleData.libraryBooks.filter { $0.status.rawValue == filter }
+        filter == "All" ? app.libraryBooks : app.libraryBooks.filter { $0.status.rawValue == filter }
     }
 
     var body: some View {
@@ -28,8 +31,13 @@ struct LibraryView: View {
                 }
             }
 
-            if filter != "Completed" {
-                let book = SampleData.libraryBooks[0]
+            if app.libraryBooks.isEmpty {
+                Text(app.libraryError ?? "No stories yet. Start one from Create and it will be saved here.")
+                    .font(Theme.body(14)).foregroundStyle(palette.muted)
+                    .frame(maxWidth: .infinity).padding(.vertical, 30)
+            }
+
+            if filter != "Completed", let book = featured {
                 Button { app.openBook(book) } label: {
                     HStack(spacing: 14) {
                         MotifArt(motif: .door, accent: book.genre.accent, cornerRadius: 16)
@@ -68,7 +76,7 @@ struct LibraryView: View {
             .padding(.top, 23).padding(.bottom, 10)
 
             VStack(spacing: 8) {
-                ForEach(visibleBooks.filter { filter == "Completed" || $0.id != "door" }) { book in
+                ForEach(visibleBooks.filter { filter == "Completed" || $0.id != featured?.id }) { book in
                     Button { app.openBook(book) } label: {
                         HStack(spacing: 12) {
                             Text(book.genre.symbol)
@@ -90,6 +98,7 @@ struct LibraryView: View {
                 }
             }
         }
+        .task { await app.loadLibrary() }
     }
 }
 
@@ -158,7 +167,7 @@ struct BookDetailsView: View {
             .buttonStyle(.plain)
             .padding(.top, 12)
 
-            Button(action: app.readBook) { PrimaryLabel(title: book.status == .completed ? "Read Again" : "Resume Reading") }
+            Button { Task { await app.readBook() } } label: { PrimaryLabel(title: book.status == .completed ? "Read Again" : "Resume Reading") }
                 .buttonStyle(.primary)
                 .padding(.top, 20)
         }

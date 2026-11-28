@@ -164,6 +164,8 @@ struct AuthView: View {
     @State private var errors: [String: String] = [:]
     @State private var loading = false
     @State private var sent = false
+    @State private var sentMessage = "A reset link was sent to "
+    @State private var formError: String?
 
     init(initialMode: AuthMode) {
         _mode = State(initialValue: initialMode)
@@ -202,7 +204,7 @@ struct AuthView: View {
                         .frame(width: 48, height: 48)
                         .background(Genre.fantasy.accent, in: Circle())
                     Text("Check your inbox").font(Theme.heading(18, .bold)).foregroundStyle(palette.text)
-                    (Text("A reset link was sent to ") + Text(email).bold() + Text("."))
+                    (Text(sentMessage) + Text(email).bold() + Text("."))
                         .font(Theme.body(14)).foregroundStyle(palette.muted)
                     Button { switchMode(.login) } label: { PrimaryLabel(title: "Back to Log In") }
                         .buttonStyle(.primary)
@@ -245,6 +247,9 @@ struct AuthView: View {
                             .foregroundStyle(Theme.lilac)
                             .frame(maxWidth: .infinity, alignment: .trailing)
                     }
+                    if let formError {
+                        Text(formError).font(Theme.body(13)).foregroundStyle(Color(hex: 0xFF7A9A))
+                    }
                     Button(action: submit) {
                         HStack {
                             Text(loading ? "Opening your story…" : mode == .signup ? "Create Account" : mode == .login ? "Log In" : "Send Reset Link")
@@ -280,7 +285,7 @@ struct AuthView: View {
             .frame(maxWidth: .infinity)
             .padding(.top, 22)
 
-            Text("Your password is used only to simulate authentication and is never stored.")
+            Text("Your account is secured by Supabase. Your password is never stored on this device.")
                 .font(Theme.body(11))
                 .foregroundStyle(palette.faint)
                 .multilineTextAlignment(.center)
@@ -314,6 +319,7 @@ struct AuthView: View {
         withAnimation {
             mode = next
             errors = [:]
+            formError = nil
             sent = false
         }
     }
@@ -323,17 +329,130 @@ struct AuthView: View {
         if mode == .signup && name.trimmingCharacters(in: .whitespaces).count < 2 { next["name"] = "Enter your name." }
         if email.range(of: #"^[^\s@]+@[^\s@]+\.[^\s@]+$"#, options: .regularExpression) == nil { next["email"] = "Enter a valid email address." }
         if mode != .forgot && password.count < 8 { next["password"] = "Use at least 8 characters." }
-        if mode == .signup && email.lowercased() == "taken@example.com" { next["email"] = "An account already uses this email." }
         withAnimation { errors = next }
         guard next.isEmpty else { return }
         loading = true
+        formError = nil
+        let cleanEmail = email.trimmingCharacters(in: .whitespaces).lowercased()
         Task {
-            try? await Task.sleep(nanoseconds: 720_000_000)
-            loading = false
-            if mode == .forgot {
-                withAnimation { sent = true }
-            } else {
-                app.authenticate(UserProfile(name: mode == .signup ? name.trimmingCharacters(in: .whitespaces) : "Alex", email: email.lowercased()))
+            defer { loading = false }
+            do {
+                switch mode {
+                case .forgot:
+                    try await app.sendPasswordReset(email: cleanEmail)
+                    sentMessage = "A reset link was sent to "
+                    withAnimation { sent = true }
+                case .login:
+                    try await app.logIn(email: cleanEmail, password: password)
+                case .signup:
+                    let signedIn = try await app.signUp(name: name.trimmingCharacters(in: .whitespaces), email: cleanEmail, password: password)
+                    if !signedIn {
+                        sentMessage = "Confirm your account with the link we sent to "
+                        withAnimation { sent = true }
+                    }
+                }
+            } catch {
+                withAnimation { formError = error.localizedDescription }
+            }
+        }
+    }
+}
+
+// MARK: - New password (from a reset email)
+
+struct NewPasswordView: View {
+    @EnvironmentObject private var app: AppState
+    @Environment(\.palette) private var palette
+
+    @State private var password = ""
+    @State private var confirm = ""
+    @State private var showPassword = false
+    @State private var error: String?
+    @State private var loading = false
+
+    var body: some View {
+        ScreenScroll {
+            TopBar(onBack: { app.logout() })
+
+            VStack(alignment: .leading, spacing: 10) {
+                Image(systemName: "lock.rotation")
+                    .font(.system(size: 21))
+                    .foregroundStyle(.white)
+                    .frame(width: 52, height: 52)
+                    .background(Theme.primaryGradient, in: RoundedRectangle(cornerRadius: 17))
+                    .padding(.bottom, 6)
+                Eyebrow(text: "Account recovery")
+                Text("Choose a new password").font(Theme.heading(30)).tracking(-1).foregroundStyle(palette.text)
+                (Text("For ") + Text(app.profile.email).bold() + Text(". You'll stay logged in after saving."))
+                    .font(Theme.body(14)).foregroundStyle(palette.muted)
+            }
+            .padding(.vertical, 20)
+
+            VStack(alignment: .leading, spacing: 16) {
+                passwordField("New password", text: $password)
+                passwordField("Confirm new password", text: $confirm)
+
+                Button(showPassword ? "Hide passwords" : "Show passwords") { showPassword.toggle() }
+                    .font(Theme.body(12, .semibold))
+                    .foregroundStyle(Theme.lilac)
+
+                if let error {
+                    Text(error).font(Theme.body(13)).foregroundStyle(Color(hex: 0xFF7A9A))
+                }
+
+                Button(action: save) {
+                    HStack {
+                        Text(loading ? "Saving…" : "Save Password")
+                        Spacer()
+                        Group {
+                            if loading { ProgressView().tint(.white) } else { Image(systemName: "arrow.right") }
+                        }
+                        .frame(width: 34, height: 34)
+                        .background(Color.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 12))
+                    }
+                    .padding(.leading, 22).padding(.trailing, 11)
+                }
+                .buttonStyle(.primary)
+                .disabled(loading)
+                .padding(.top, 4)
+            }
+            .buttonStyle(.plain)
+        }
+        .background(alignment: .topTrailing) {
+            Circle().fill(Theme.violet.opacity(0.25)).frame(width: 300).blur(radius: 80).offset(x: 80, y: -60)
+        }
+    }
+
+    private func passwordField(_ label: String, text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(label).font(Theme.body(13, .semibold)).foregroundStyle(palette.muted)
+            HStack(spacing: 10) {
+                Image(systemName: "lock").foregroundStyle(palette.muted).frame(width: 18)
+                Group {
+                    if showPassword { TextField("At least 8 characters", text: text) }
+                    else { SecureField("At least 8 characters", text: text) }
+                }
+                .textContentType(.newPassword)
+                .font(Theme.body(15))
+                .foregroundStyle(palette.text)
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 52)
+            .glassCard(cornerRadius: 16)
+        }
+    }
+
+    private func save() {
+        guard password.count >= 8 else { withAnimation { error = "Use at least 8 characters." }; return }
+        guard password == confirm else { withAnimation { error = "The passwords don't match." }; return }
+        error = nil
+        loading = true
+        Task {
+            defer { loading = false }
+            do {
+                try await app.setNewPassword(password)
+            } catch {
+                withAnimation { self.error = error.localizedDescription }
             }
         }
     }
