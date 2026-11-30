@@ -201,10 +201,15 @@ struct GenreCard: View {
 
 struct GenreGrid: View {
     @Binding var selected: Genre
+    /// Called on every tap, even when the genre was already selected.
+    var onPick: () -> Void = {}
     var body: some View {
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
             ForEach(Genre.allCases) { genre in
-                GenreCard(genre: genre, selected: selected == genre) { selected = genre }
+                GenreCard(genre: genre, selected: selected == genre) {
+                    selected = genre
+                    onPick()
+                }
             }
         }
     }

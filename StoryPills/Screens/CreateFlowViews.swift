@@ -7,7 +7,21 @@ struct HomeView: View {
     @EnvironmentObject private var app: AppState
     @Environment(\.palette) private var palette
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private let topicButton = "topic-button"
+
     var body: some View {
+        ScrollViewReader { proxy in content(proxy) }
+    }
+
+    /// Pans down to the button that continues the story; centered so the tab bar doesn't cover it.
+    private func panToTopicButton(_ proxy: ScrollViewProxy) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.6)) {
+            proxy.scrollTo(topicButton, anchor: .center)
+        }
+    }
+
+    private func content(_ proxy: ScrollViewProxy) -> some View {
         ScreenScroll(bottomInset: 110) {
             TopBar {
                 Button { app.go(.profile) } label: { AvatarBadge(initials: app.profile.initials) }
@@ -16,11 +30,12 @@ struct HomeView: View {
             HeadingBlock(eyebrow: "First, choose a feeling", line1: "Where Will Your", line2: "Story Begin? ✨", subtitle: "Pick a genre. You’ll choose what happens inside it next.")
 
             SectionHeader(title: "Stories Waiting to Begin", subtitle: "Choose the feeling that starts yours")
-            GenreGrid(selected: $app.genre)
+            GenreGrid(selected: $app.genre) { panToTopicButton(proxy) }
 
             Button(action: app.continueFromHome) { PrimaryLabel(title: "Choose a Topic") }
                 .buttonStyle(.primary)
                 .padding(.top, 18)
+                .id(topicButton)
 
             HStack(alignment: .bottom) {
                 SectionHeader(title: "From the Community", subtitle: "Stories shaped by readers like you")
