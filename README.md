@@ -1,4 +1,4 @@
-# 💊 Story Pill
+# 💊 Story Pills
 
 **Choose-your-own-genre stories, written by AI, one chapter at a time.**
 
@@ -148,14 +148,6 @@ Key architecture rules:
 | Section 2: UI design (site map, screen flow, mockups, storyboards) | ✅ Done |
 | Remaining screens (pill choice, loading, error, The End, profile, light mode, admin) | 🎨 In design |
 | Implementation | 🚧 Not started |
-
-## Open questions
-
-- Final AI provider (Claude, OpenAI, Gemini, or a cheaper model)
-- Final genre list, pill colors and how many pills to show
-- Exact chapter counts per story length
-- AI disclaimer and refund policy wording
-- Whether the app can be used without an account (currently assumed no)
 
 ## Running the iOS app
 
