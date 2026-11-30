@@ -26,13 +26,25 @@ export class HttpError extends Error {
   }
 }
 
-/** Returns the signed-in user's id, or throws 401. */
-export async function requireUser(req: Request): Promise<string> {
+/** Returns the signed-in user, or throws 401. */
+export async function requireUserRecord(req: Request) {
   const token = req.headers.get("Authorization")?.replace(/^Bearer\s+/i, "");
   if (!token) throw new HttpError(401, "Please log in.");
   const { data, error } = await admin.auth.getUser(token);
   if (error || !data.user) throw new HttpError(401, "Your session expired. Please log in again.");
-  return data.user.id;
+  return data.user;
+}
+
+/** Returns the signed-in user's id, or throws 401. */
+export async function requireUser(req: Request): Promise<string> {
+  return (await requireUserRecord(req)).id;
+}
+
+/** The public name for a published story. Never falls back to the email, which is private. */
+export function authorName(user: { user_metadata?: Record<string, unknown> }): string {
+  const name = user.user_metadata?.name;
+  const clean = typeof name === "string" ? Array.from(name.replace(/\s+/g, " ").trim()).slice(0, 60).join("").trim() : "";
+  return clean || "Anonymous";
 }
 
 export async function logUsage(userId: string, kind: "concept" | "chapter", usage: Usage) {

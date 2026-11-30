@@ -94,32 +94,10 @@ enum SampleData {
         LibraryBook(id: "moon", title: "The Cartographer's Moon", meta: "Fantasy · Short story", status: .completed, progress: 100, chapterLabel: "4 chapters · Completed", genre: .fantasy, summary: "A mapmaker charts a moon that changes its geography every night, revealing a path to a kingdom erased from history.", journey: [.fantasy, .mystery, .horror, .fantasy]),
     ]
 
-    static let communityStories: [CommunityStory] = [
-        CommunityStory(id: "museum", title: "Midnight at the Museum", author: "Nora Vale", initials: "NV", genres: [.mystery, .horror, .humor], summary: "At midnight, every painting changes—and one of them starts painting Nora back.", opening: "At exactly midnight, the girl in the oldest portrait turned her head and looked directly at Nora.", motif: .moon, comments: 12, likes: 86, sharedAgo: "8m ago", length: "Short Story"),
-        CommunityStory(id: "starlight", title: "A Map Written in Starlight", author: "Milo Chen", initials: "MC", genres: [.fantasy, .adventure, .mystery], summary: "A mapmaker discovers a constellation that redraws the world each time someone makes a brave choice.", opening: "The first new star appeared above the harbor on a night when the sky was supposed to be empty.", motif: .map, comments: 0, likes: 143, sharedAgo: "24m ago", length: "Novella"),
-        CommunityStory(id: "letters", title: "Letters From Tomorrow", author: "Sofia Reed", initials: "SR", genres: [.romance, .mystery, .fantasy], summary: "Two strangers seven years apart exchange letters through a library book that refuses to stay in one timeline.", opening: "The letter was tucked into a book nobody had checked out in seven years, and it began with Sofia's name.", motif: .letter, comments: 41, likes: 219, sharedAgo: "1h ago", length: "Novel"),
-        CommunityStory(id: "house", title: "The House That Hummed", author: "Iris Moon", initials: "IM", genres: [.horror, .mystery, .adventure], summary: "An abandoned house begins singing the childhood song of its newest visitor.", opening: "The house had been empty for eighty years, yet someone was humming behind the nursery wall.", motif: .door, comments: 19, likes: 104, sharedAgo: "2h ago", length: "Short Story"),
-    ]
-
     static let readerComments: [ReaderComment] = [
         ReaderComment(id: 1, name: "Sofia Reed", initials: "SR", chapter: 1, genre: .mystery, time: "2m ago", text: "That final line made me stop and reread the whole page. The atmosphere is so good.", likes: 18),
         ReaderComment(id: 2, name: "Milo Chen", initials: "MC", chapter: 1, genre: .horror, time: "8m ago", text: "The detail about the shadow is going to matter later, isn't it?", likes: 11, spoiler: true),
         ReaderComment(id: 3, name: "Alex Morgan", initials: "AM", chapter: 1, genre: .fantasy, time: "12m ago", text: "I love how the pill changed the mood without changing the opening.", likes: 7, own: true),
         ReaderComment(id: 4, name: "Nora Vale", initials: "NV", chapter: 1, genre: .mystery, time: "10m ago", text: "Exactly what I was thinking.", likes: 3, parentId: 1),
     ]
-
-    static func communityComments() -> [String: [ReaderComment]] {
-        let plain = readerComments.prefix(3).map { comment -> ReaderComment in
-            var c = comment
-            c.spoiler = false
-            c.parentId = nil
-            return c
-        }
-        return [
-            "museum": Array(plain),
-            "starlight": [],
-            "letters": Array(plain),
-            "house": Array(plain.prefix(1)),
-        ]
-    }
 }

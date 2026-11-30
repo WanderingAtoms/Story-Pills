@@ -170,6 +170,10 @@ struct BookDetailsView: View {
             Button { Task { await app.readBook() } } label: { PrimaryLabel(title: book.status == .completed ? "Read Again" : "Resume Reading") }
                 .buttonStyle(.primary)
                 .padding(.top, 20)
+
+            if book.status == .completed {
+                PublishButton(storyID: book.id).padding(.top, 10)
+            }
         }
     }
 }

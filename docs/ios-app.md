@@ -31,5 +31,6 @@ New `.swift` files placed anywhere inside `StoryPills/` are picked up by Xcode a
 ## Not done yet / next steps
 - **Fonts:** the web version uses Manrope + DM Sans. Add the `.ttf` files to the project, list them under *Fonts provided by application* in Info, and update `Theme.heading` / `Theme.body`.
 - **App icon:** drop a 1024×1024 PNG into `Assets.xcassets/AppIcon`.
-- **Real data:** all stories, comments and auth are mocked (same as the prototype). Replace `SampleData` and the fake auth in `AppState.authenticate` with your backend / AI story generation.
+- **Community:** stories and publishing are real (Supabase). Likes and comments are still in memory only: they are not saved or shown to other readers.
+- **Mock data:** the comment thread on your own stories, the journey summaries and the profile stats still come from `SampleData` or fixed values.
 - Some decorative CSS animations (book particles, dispenser) are simplified.

@@ -66,6 +66,12 @@ struct StoryLength: Identifiable, Hashable {
         StoryLength(name: "Novella", chapters: 8, time: "20–40k words · 8 chapters", blurb: "Just enough time to get lost."),
         StoryLength(name: "Novel", chapters: 12, time: "50–100k words · 12 chapters", blurb: "For stories you never want to end."),
     ]
+
+    /// The length stored with a saved story, matched to a built-in one when possible.
+    static func saved(name: String, chapters: Int) -> StoryLength {
+        all.first { $0.name == name && $0.chapters == chapters }
+            ?? StoryLength(name: name, chapters: chapters, time: "\(chapters) chapters", blurb: "")
+    }
 }
 
 enum Motif: String, Hashable {
@@ -122,20 +128,24 @@ struct LibraryBook: Identifiable, Hashable {
     let journey: [Genre]
 }
 
+/// A story its author published. Likes and comments are kept separately in `AppState`.
 struct CommunityStory: Identifiable, Hashable {
     let id: String
     let title: String
     let author: String
-    let initials: String
     let genres: [Genre]
     let summary: String
     let opening: String
     let motif: Motif
-    var comments: Int
-    var likes: Int
-    var sharedAgo: String
-    var length: String
-    var liked = false
+    let length: StoryLength
+    let publishedAt: Date
+
+    var initials: String { UserProfile(name: author, email: "").initials }
+
+    var sharedAgo: String {
+        if Date().timeIntervalSince(publishedAt) < 60 { return "Just now" }
+        return publishedAt.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated))
+    }
 }
 
 struct ReaderComment: Identifiable, Hashable {

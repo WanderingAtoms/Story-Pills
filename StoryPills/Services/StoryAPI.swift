@@ -62,7 +62,76 @@ struct StoryAPI {
         return rows.map(\.model)
     }
 
+    // MARK: Community
+
+    static let feedPageSize = 10
+
+    /// One page of published stories, newest first. `before` is the previous page's `nextCursor`.
+    func communityFeed(genre: Genre?, before cursor: String?, limit: Int = feedPageSize) async throws -> FeedPage {
+        var query = supabase.from("community_stories")
+            .select("story_id, author_name, title, description, opening, motif, length_name, total_chapters, genres, published_at")
+        if let genre { query = query.contains("genres", value: [genre.rawValue]) }
+        if let cursor { query = query.lt("published_at", value: cursor) }
+        let rows: [CommunityRow] = try await query
+            .order("published_at", ascending: false)
+            .limit(limit)
+            .execute()
+            .value
+        return FeedPage(stories: rows.map(\.model), nextCursor: rows.count == limit ? rows.last?.cursor : nil)
+    }
+
+    /// Ids of the signed-in user's own stories that are in the community.
+    func publishedStoryIDs() async throws -> Set<String> {
+        struct Row: Decodable { let story_id: String }
+        guard let userID = supabase.auth.currentUser?.id else { return [] }
+        let rows: [Row] = try await supabase.from("community_stories")
+            .select("story_id")
+            .eq("user_id", value: userID)
+            .execute()
+            .value
+        return Set(rows.map(\.story_id))
+    }
+
+    /// Publishes a completed story, or takes it down. Returns whether it is now published.
+    func setPublished(_ publish: Bool, storyID: String) async throws -> Bool {
+        struct Body: Encodable { let storyId: String; let publish: Bool }
+        struct Reply: Decodable { let published: Bool }
+        let reply: Reply = try await invoke("publish", Body(storyId: storyID, publish: publish))
+        return reply.published
+    }
+
     // MARK: Types
+
+    struct FeedPage {
+        let stories: [CommunityStory]
+        /// nil when there is nothing older to load.
+        let nextCursor: String?
+    }
+
+    private struct CommunityRow: Decodable {
+        let story_id, author_name, title, description, opening, motif, length_name, published_at: String
+        let total_chapters: Int
+        let genres: [String]
+
+        /// The exact database timestamp (microseconds matter), written with "Z" because a "+" is unsafe in a URL.
+        var cursor: String { published_at.replacingOccurrences(of: "+00:00", with: "Z") }
+
+        var model: CommunityStory {
+            // Whole seconds are enough for "2h ago", and the plain ISO format rejects fractions.
+            let seconds = published_at.replacing(/\.\d+/, with: "")
+            return CommunityStory(
+                id: story_id,
+                title: title,
+                author: author_name,
+                genres: genres.compactMap(Genre.init(rawValue:)),
+                summary: description,
+                opening: opening,
+                motif: Motif(rawValue: motif) ?? .moon,
+                length: StoryLength.saved(name: length_name, chapters: total_chapters),
+                publishedAt: (try? Date(seconds, strategy: .iso8601)) ?? Date()
+            )
+        }
+    }
 
     struct WrittenChapter: Decodable {
         let storyId: String
@@ -91,10 +160,7 @@ struct StoryAPI {
             StoryConcept(title: title, description: description, opening: opening, motif: Motif(rawValue: motif) ?? .moon, tags: tags)
         }
 
-        var length: StoryLength {
-            StoryLength.all.first { $0.name == length_name && $0.chapters == total_chapters }
-                ?? StoryLength(name: length_name, chapters: total_chapters, time: "\(total_chapters) chapters", blurb: "")
-        }
+        var length: StoryLength { .saved(name: length_name, chapters: total_chapters) }
 
         var book: LibraryBook {
             let genres = journey.compactMap(Genre.init(rawValue:))

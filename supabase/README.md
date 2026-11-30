@@ -5,21 +5,25 @@ Project: **Story Pills** (`lzwtalryptwqltujohzf`).
 
 ```
 iPhone app ──(Supabase Swift SDK)──▶ Supabase Auth          (sign up / log in)
-                                  ├─▶ Database (RLS)        (Library: read your own stories)
+                                  ├─▶ Database (RLS)        (Library: your own stories; Community: published ones)
                                   └─▶ Edge Functions ──▶ Claude API
                                        concepts, chapters   (holds ANTHROPIC_API_KEY)
+                                       publish              (no AI)
 ```
 
 ## What's here
 
 | Path | What it is |
 | --- | --- |
-| `migrations/` | Database tables (`stories`, `chapters`, `ai_usage`) and security rules. |
+| `migrations/` | Database tables (`stories`, `chapters`, `community_stories`, `ai_usage`) and security rules. |
 | `functions/concepts/` | Writes a story idea (title, summary, opening). Needs a logged-in user. |
 | `functions/chapters/` | Writes the next chapter, reads the story so far from the database, and saves the chapter before returning it. |
+| `functions/publish/` | Publishes a completed story to the community, or takes it down. |
 | `functions/_shared/storyteller.ts` | The only file that calls Claude: prompts, model, output format. |
 
-**Security:** the app can only *read* (and delete) the signed-in user's own rows. All writes
+**Security:** the app can only *read* (and delete) the signed-in user's own rows, plus *read*
+community stories and their chapters. `stories` itself stays private: publishing copies the public
+fields into `community_stories`, with the author's profile name (never their email). All writes
 go through the functions, which check the user's login first. The Claude key exists only as a
 Supabase secret.
 
@@ -30,7 +34,7 @@ Install the CLI once: `brew install supabase/tap/supabase`, then `supabase login
 
 | Task | Command |
 | --- | --- |
-| Deploy function changes | `supabase functions deploy concepts chapters --no-verify-jwt` |
+| Deploy function changes | `supabase functions deploy concepts chapters publish --no-verify-jwt` |
 | Apply a new migration | add a file to `migrations/`, then `supabase db push --remote` |
 | Change model / settings | `supabase secrets set STORY_MODEL=claude-haiku-5-5 WORDS_PER_CHAPTER=800` |
 | Replace the Claude key | `supabase secrets set ANTHROPIC_API_KEY=sk-ant-...` |

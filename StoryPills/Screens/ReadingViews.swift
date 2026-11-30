@@ -31,6 +31,28 @@ struct ReadingView: View {
         return stride(from: 0, to: text.count, by: 2).map { Array(text[$0..<min($0 + 2, text.count)]) }
     }
 
+    /// Community stories have their own comments; your own stories still use the sample thread.
+    private var comments: Binding<[ReaderComment]> {
+        if let story = app.readingCommunity { return app.comments(for: story.id) }
+        return $app.readerComments
+    }
+
+    private var commentCount: Int {
+        if let story = app.readingCommunity { return app.commentCount(story.id) }
+        return 12 + app.readerComments.filter(\.own).count
+    }
+
+    private var nextHint: String {
+        guard isLastPage else { return "Swipe or tap to turn the page" }
+        if app.nextChapterIsWritten { return "Tap → for the next chapter" }
+        return app.chapter >= app.length.chapters ? "Tap → to finish" : "Tap → to choose a pill"
+    }
+
+    private func goBack() {
+        if app.readingCommunity != nil { app.go(.communityPreview) }
+        else { app.go(app.chapter == 1 ? .storyLength : .library) }
+    }
+
     private var isLastPage: Bool { page == pages.count - 1 }
     private var progress: Double {
         (Double(app.chapter - 1) + Double(page + 1) / Double(pages.count)) / Double(app.length.chapters)
@@ -38,7 +60,7 @@ struct ReadingView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            TopBar(onBack: { app.go(app.chapter == 1 ? .storyLength : .library) }) {
+            TopBar(onBack: goBack) {
                 Text("Ch. \(app.chapter) · \(page + 1)/\(pages.count)")
                     .font(Theme.body(12, .semibold))
                     .foregroundStyle(palette.muted)
@@ -54,7 +76,7 @@ struct ReadingView: View {
                         Text("Chapter \(app.chapter) · Page \(page + 1)".uppercased())
                             .font(.system(size: 11, weight: .bold)).tracking(1.2).foregroundStyle(Theme.eyebrow)
                         Spacer()
-                        if app.chapter > 1 {
+                        if app.chapter > 1 && app.readingCommunity == nil {
                             Label("Shaped by you", systemImage: "sparkles")
                                 .font(Theme.body(11, .semibold)).foregroundStyle(Theme.lilac)
                         }
@@ -89,7 +111,7 @@ struct ReadingView: View {
                         Text("End of chapter \(app.chapter)")
                             .font(Theme.body(12, .semibold)).foregroundStyle(palette.faint)
                             .frame(maxWidth: .infinity).padding(.vertical, 18)
-                        CommentsPeek(comments: app.readerComments) { commentsOpen = true }
+                        CommentsPeek(comments: comments.wrappedValue) { commentsOpen = true }
                     }
                 }
                 .padding(22)
@@ -128,25 +150,31 @@ struct ReadingView: View {
                     .padding(.horizontal, 9).padding(.vertical, 6)
                     .background(app.genre.accent.opacity(0.15), in: RoundedRectangle(cornerRadius: 12))
                 Button { commentsOpen = true } label: {
-                    Label("\(12 + app.readerComments.filter(\.own).count)", systemImage: "bubble.left")
+                    Label("\(commentCount)", systemImage: "bubble.left")
                         .font(Theme.body(12, .semibold)).foregroundStyle(palette.muted)
                 }
                 .buttonStyle(.plain)
                 Spacer()
-                Text(isLastPage ? (app.chapter >= app.length.chapters ? "Tap → to finish" : "Tap → to choose a pill") : "Swipe or tap to turn the page")
+                Text(nextHint)
                     .font(Theme.body(11)).foregroundStyle(isLastPage ? Theme.lilac : palette.faint)
             }
             .padding(.horizontal, 20).padding(.vertical, 10)
         }
         .onChange(of: app.chapter) { page = 0 }
         .sheet(isPresented: $commentsOpen) {
-            CommentsSheet(comments: $app.readerComments, chapter: app.chapter, genre: app.genre)
+            CommentsSheet(comments: comments, chapter: app.chapter, genre: app.genre)
         }
     }
 
     private func turnPage(next: Bool) {
         if !next && page == 0 { return }
-        if next && isLastPage { app.nextFromReading(); return }
+        if next && isLastPage {
+            // Reset first: the next chapter may have fewer pages than this one.
+            forward = true
+            if app.nextChapterIsWritten { page = 0 }
+            app.nextFromReading()
+            return
+        }
         forward = next
         withAnimation(.easeInOut(duration: 0.3)) { page += next ? 1 : -1 }
     }
@@ -312,8 +340,12 @@ struct EndingView: View {
 
             CommentsPeek(comments: app.readerComments) { commentsOpen = true }.padding(.top, 16)
 
+            if let storyID = app.currentStoryID {
+                PublishButton(storyID: storyID).padding(.top, 20)
+            }
+
             Button(action: app.restart) { PrimaryLabel(title: "Start a new story") }
-                .buttonStyle(.primary).padding(.top, 20)
+                .buttonStyle(.primary).padding(.top, 12)
             Button("View in my library") { app.go(.library) }
                 .font(Theme.body(14, .semibold)).foregroundStyle(Theme.lilac)
                 .frame(maxWidth: .infinity).padding(.top, 14)

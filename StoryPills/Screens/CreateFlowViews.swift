@@ -34,12 +34,19 @@ struct HomeView: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 12) {
-                    ForEach(app.communityFeed.prefix(3)) { story in
-                        CommunityStoryCard(story: story) { app.openCommunityStory(story) }
+                    ForEach(app.communityHighlights ?? []) { story in
+                        CommunityStoryCard(story: story, likes: app.likeCount(story.id), comments: app.commentCount(story.id)) {
+                            app.openCommunityStory(story)
+                        }
                     }
                 }
             }
+            if app.communityHighlights?.isEmpty == true {
+                Text("No community stories yet. Finish one and be the first to publish!")
+                    .font(Theme.body(13)).foregroundStyle(palette.muted)
+            }
         }
+        .task { await app.loadCommunityHighlights() }
     }
 }
 
@@ -59,6 +66,8 @@ struct SectionHeader: View {
 struct CommunityStoryCard: View {
     @Environment(\.palette) private var palette
     let story: CommunityStory
+    let likes: Int
+    let comments: Int
     let action: () -> Void
 
     var body: some View {
@@ -73,8 +82,8 @@ struct CommunityStoryCard: View {
                 }
                 GenrePath(genres: story.genres, size: 8)
                 HStack(spacing: 10) {
-                    Label("\(story.comments)", systemImage: "bubble.left")
-                    Label("\(story.likes)", systemImage: "heart")
+                    Label("\(comments)", systemImage: "bubble.left")
+                    Label("\(likes)", systemImage: "heart")
                 }
                 .font(Theme.body(11))
                 .foregroundStyle(palette.faint)

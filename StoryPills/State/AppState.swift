@@ -44,10 +44,25 @@ final class AppState: ObservableObject {
     @Published var searchQuery = ""
     @Published var searchBatch = 0
     @Published var selectedConcept: StoryConcept?
-    @Published var selectedCommunity = SampleData.communityStories[0]
+    @Published var selectedCommunity: CommunityStory?
+    /// The community story in the reader, or nil when reading one of your own.
+    @Published var readingCommunity: CommunityStory?
     @Published var readerComments = SampleData.readerComments
-    @Published var communityFeed = SampleData.communityStories
-    @Published var communityComments = SampleData.communityComments()
+    @Published var communityFeed: [CommunityStory] = []
+    /// Home row; nil until the first load finishes.
+    @Published var communityHighlights: [CommunityStory]?
+    @Published var communityFilter: Genre?
+    @Published var communityLoading = false
+    @Published var communityError: String?
+    /// False until the feed has loaded once, so "no stories yet" doesn't flash first.
+    @Published var communityLoaded = false
+    @Published private var communityCursor: String?
+    /// Bumped on every reload so a slow, outdated reply can't overwrite a newer one.
+    private var feedRequest = 0
+    /// Your own stories that are published.
+    @Published var publishedIDs: Set<String> = []
+    @Published private var likedStories: Set<String> = []
+    @Published var communityComments: [String: [ReaderComment]] = [:]
     @Published var journey: [Genre] = [.mystery]
     @Published var selectedBook = SampleData.libraryBooks[0]
     @Published var journeyBack: Screen = .ending
@@ -126,7 +141,7 @@ final class AppState: ObservableObject {
         } else if let currentStoryID {
             written = try await api.nextChapter(storyID: currentStoryID, genre: chapterGenre)
         } else {
-            throw StoryAPIError.server("Community stories can't be continued yet.")
+            throw StoryAPIError.server("Open the story again to continue it.")
         }
         currentStoryID = written.storyId
         return written.chapter.model
@@ -232,6 +247,19 @@ final class AppState: ObservableObject {
         savedStories = [:]
         currentStoryID = nil
         storyChapters = []
+        feedRequest += 1 // drop any feed reply still on its way
+        communityFeed = []
+        communityHighlights = nil
+        communityFilter = nil
+        communityCursor = nil
+        communityLoading = false
+        communityLoaded = false
+        communityError = nil
+        selectedCommunity = nil
+        readingCommunity = nil
+        publishedIDs = []
+        likedStories = []
+        communityComments = [:]
         authMode = .login
         go(.auth)
     }
@@ -251,6 +279,7 @@ final class AppState: ObservableObject {
         // The backend writes the title, summary and opening while the reader picks a length.
         selectedConcept = nil
         currentStoryID = nil
+        readingCommunity = nil
         pendingTopic = surprise || clean.isEmpty ? nil : clean
         requestConcept()
         storyChapters = []
@@ -259,8 +288,18 @@ final class AppState: ObservableObject {
         go(.storyLength)
     }
 
+    /// Chapters that are already written are simply read in order; only a new one needs a pill.
+    var nextChapterIsWritten: Bool { chapter < storyChapters.count }
+
     func nextFromReading() {
-        go(chapter >= length.chapters ? .ending : .pills)
+        if nextChapterIsWritten {
+            chapter += 1
+            if journey.indices.contains(chapter - 1) { genre = journey[chapter - 1] }
+        } else if readingCommunity != nil {
+            go(.community)
+        } else {
+            go(chapter >= length.chapters ? .ending : .pills)
+        }
     }
 
     func choosePill(_ value: Genre) {
@@ -277,6 +316,7 @@ final class AppState: ObservableObject {
         conceptTask = nil
         storyChapters = []
         currentStoryID = nil
+        readingCommunity = nil
         searchQuery = ""
         go(.home)
     }
@@ -301,6 +341,8 @@ final class AppState: ObservableObject {
             savedStories = Dictionary(uniqueKeysWithValues: stories.map { ($0.id, $0) })
             libraryBooks = stories.filter { !$0.journey.isEmpty }.map(\.book)
             libraryError = nil
+            // Kept separate so the Library still loads if the community can't be reached.
+            if let ids = try? await api.publishedStoryIDs() { publishedIDs = ids }
         } catch {
             libraryError = error.localizedDescription
         }
@@ -315,12 +357,13 @@ final class AppState: ObservableObject {
             pendingTask?.cancel()
             conceptTask = nil
             currentStoryID = saved.id
+            readingCommunity = nil
             selectedConcept = saved.concept
             length = saved.length
             journey = selectedBook.journey
-            genre = journey.last ?? .mystery
             storyChapters = chapters
             chapter = selectedBook.status == .completed ? 1 : chapters.count
+            genre = journey.indices.contains(chapter - 1) ? journey[chapter - 1] : (journey.last ?? .mystery)
             go(.reading)
         } catch {
             libraryError = error.localizedDescription
@@ -329,31 +372,121 @@ final class AppState: ObservableObject {
 
     // MARK: Community
 
+    /// Newest stories for the Home row.
+    func loadCommunityHighlights() async {
+        do {
+            communityHighlights = try await api.communityFeed(genre: nil, before: nil, limit: 3).stories
+        } catch {
+            // The row keeps what it had; the Community tab shows errors.
+        }
+    }
+
+    /// Loads the first page for a genre (nil = all), replacing the feed.
+    func loadCommunity(genre: Genre?) async {
+        feedRequest += 1
+        let request = feedRequest
+        if genre != communityFilter {
+            communityFeed = []
+            communityCursor = nil
+        }
+        communityFilter = genre
+        communityLoading = true
+        communityError = nil
+        do {
+            let page = try await api.communityFeed(genre: genre, before: nil)
+            guard request == feedRequest else { return }
+            communityFeed = page.stories
+            communityLoaded = true
+            communityCursor = page.nextCursor
+        } catch {
+            guard request == feedRequest else { return }
+            if !Self.isCancellation(error) { communityError = error.localizedDescription }
+        }
+        communityLoading = false
+    }
+
+    /// Appends the next page when the reader reaches the end of the feed.
+    func loadMoreCommunity() async {
+        guard !communityLoading, let cursor = communityCursor else { return }
+        let request = feedRequest
+        communityLoading = true
+        communityError = nil
+        do {
+            let page = try await api.communityFeed(genre: communityFilter, before: cursor)
+            guard request == feedRequest else { return }
+            let known = Set(communityFeed.map(\.id))
+            communityFeed += page.stories.filter { !known.contains($0.id) }
+            communityCursor = page.nextCursor
+        } catch {
+            guard request == feedRequest else { return }
+            if !Self.isCancellation(error) { communityError = error.localizedDescription }
+        }
+        communityLoading = false
+    }
+
+    private static func isCancellation(_ error: Error) -> Bool {
+        error is CancellationError || (error as? URLError)?.code == .cancelled
+    }
+
     func openCommunityStory(_ story: CommunityStory) {
         selectedCommunity = story
+        communityError = nil
         go(.communityPreview)
     }
 
-    func readCommunityStory() {
-        let story = selectedCommunity
-        storyChapters = []
-        currentStoryID = nil
-        selectedConcept = StoryConcept(title: story.title, description: story.summary, opening: story.opening, motif: story.motif, tags: story.genres.map { $0.name.lowercased() })
-        genre = story.genres.first ?? .mystery
-        journey = story.genres
-        length = StoryLength.all[0]
-        chapter = 1
-        go(.reading)
+    func readCommunityStory() async {
+        guard let story = selectedCommunity else { return }
+        communityError = nil
+        do {
+            let chapters = try await api.chapters(storyID: story.id)
+            // The reader may have gone back (or logged out) while this was loading.
+            guard screen == .communityPreview, selectedCommunity?.id == story.id else { return }
+            guard !chapters.isEmpty else {
+                communityError = "This story is no longer available."
+                return
+            }
+            pendingTask?.cancel()
+            conceptTask = nil
+            selectedConcept = nil
+            currentStoryID = nil
+            readingCommunity = story
+            storyChapters = chapters
+            length = StoryLength(name: story.length.name, chapters: chapters.count, time: story.length.time, blurb: story.length.blurb)
+            journey = story.genres
+            genre = story.genres.first ?? .mystery
+            chapter = 1
+            go(.reading)
+        } catch {
+            guard screen == .communityPreview, selectedCommunity?.id == story.id else { return }
+            communityError = error.localizedDescription
+        }
     }
+
+    func setPublished(_ publish: Bool, storyID: String) async throws {
+        let owner = supabase.auth.currentUser?.id
+        let published = try await api.setPublished(publish, storyID: storyID)
+        guard owner == supabase.auth.currentUser?.id else { return }
+        if published {
+            publishedIDs.insert(storyID)
+        } else {
+            publishedIDs.remove(storyID)
+            communityFeed.removeAll { $0.id == storyID }
+            communityHighlights?.removeAll { $0.id == storyID }
+        }
+    }
+
+    // Likes and comments are not saved to the backend yet: they last until the app closes.
 
     func toggleLike(storyID: String) {
-        guard let index = communityFeed.firstIndex(where: { $0.id == storyID }) else { return }
-        communityFeed[index].likes += communityFeed[index].liked ? -1 : 1
-        communityFeed[index].liked.toggle()
+        if likedStories.remove(storyID) == nil { likedStories.insert(storyID) }
     }
 
-    func incrementCommentCount(storyID: String) {
-        guard let index = communityFeed.firstIndex(where: { $0.id == storyID }) else { return }
-        communityFeed[index].comments += 1
+    func isLiked(_ storyID: String) -> Bool { likedStories.contains(storyID) }
+    func likeCount(_ storyID: String) -> Int { isLiked(storyID) ? 1 : 0 }
+    func commentCount(_ storyID: String) -> Int { communityComments[storyID]?.count ?? 0 }
+
+    /// Comments for one community story.
+    func comments(for storyID: String) -> Binding<[ReaderComment]> {
+        Binding(get: { self.communityComments[storyID] ?? [] }, set: { self.communityComments[storyID] = $0 })
     }
 }
