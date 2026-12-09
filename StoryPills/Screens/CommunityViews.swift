@@ -47,12 +47,7 @@ struct CommunityView: View {
         .refreshable { await Task { await app.loadCommunity(genre: app.communityFilter) }.value }
         .task { await app.loadCommunity(genre: app.communityFilter) }
         .sheet(item: $commentStory) { story in
-            CommentsSheet(
-                comments: app.comments(for: story.id),
-                chapter: 1,
-                genre: story.genres.first ?? .mystery,
-                simple: true
-            )
+            CommentsSheet(storyID: story.id, chapter: 1, genre: story.genres.first ?? .mystery, simple: true)
         }
     }
 

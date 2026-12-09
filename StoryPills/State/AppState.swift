@@ -47,7 +47,6 @@ final class AppState: ObservableObject {
     @Published var selectedCommunity: CommunityStory?
     /// The community story in the reader, or nil when reading one of your own.
     @Published var readingCommunity: CommunityStory?
-    @Published var readerComments = SampleData.readerComments
     @Published var communityFeed: [CommunityStory] = []
     /// Home row; nil until the first load finishes.
     @Published var communityHighlights: [CommunityStory]?
@@ -61,8 +60,12 @@ final class AppState: ObservableObject {
     private var feedRequest = 0
     /// Your own stories that are published.
     @Published var publishedIDs: Set<String> = []
-    @Published private var likedStories: Set<String> = []
-    @Published var communityComments: [String: [ReaderComment]] = [:]
+    /// Like and comment counts of published stories, from the database.
+    @Published private var storyStats: [String: StoryAPI.StoryStats] = [:]
+    /// Loaded comment threads, by story id.
+    @Published private(set) var commentThreads: [String: [ReaderComment]] = [:]
+    /// The last like or comment that failed to save.
+    @Published var socialError: String?
     @Published var journey: [Genre] = [.mystery]
     @Published var selectedBook = SampleData.libraryBooks[0]
     @Published var journeyBack: Screen = .ending
@@ -258,8 +261,9 @@ final class AppState: ObservableObject {
         selectedCommunity = nil
         readingCommunity = nil
         publishedIDs = []
-        likedStories = []
-        communityComments = [:]
+        storyStats = [:]
+        commentThreads = [:]
+        socialError = nil
         authMode = .login
         go(.auth)
     }
@@ -375,7 +379,9 @@ final class AppState: ObservableObject {
     /// Newest stories for the Home row.
     func loadCommunityHighlights() async {
         do {
-            communityHighlights = try await api.communityFeed(genre: nil, before: nil, limit: 3).stories
+            let stories = try await api.communityFeed(genre: nil, before: nil, limit: 3).stories
+            communityHighlights = stories
+            await loadStats(for: stories.map(\.id))
         } catch {
             // The row keeps what it had; the Community tab shows errors.
         }
@@ -398,6 +404,7 @@ final class AppState: ObservableObject {
             communityFeed = page.stories
             communityLoaded = true
             communityCursor = page.nextCursor
+            await loadStats(for: page.stories.map(\.id))
         } catch {
             guard request == feedRequest else { return }
             if !Self.isCancellation(error) { communityError = error.localizedDescription }
@@ -417,6 +424,7 @@ final class AppState: ObservableObject {
             let known = Set(communityFeed.map(\.id))
             communityFeed += page.stories.filter { !known.contains($0.id) }
             communityCursor = page.nextCursor
+            await loadStats(for: page.stories.map(\.id))
         } catch {
             guard request == feedRequest else { return }
             if !Self.isCancellation(error) { communityError = error.localizedDescription }
@@ -475,18 +483,100 @@ final class AppState: ObservableObject {
         }
     }
 
-    // Likes and comments are not saved to the backend yet: they last until the app closes.
+    // MARK: Likes and comments
 
-    func toggleLike(storyID: String) {
-        if likedStories.remove(storyID) == nil { likedStories.insert(storyID) }
+    func isLiked(_ storyID: String) -> Bool { storyStats[storyID]?.liked ?? false }
+    func likeCount(_ storyID: String) -> Int { storyStats[storyID]?.likes ?? 0 }
+
+    func commentCount(_ storyID: String) -> Int {
+        commentThreads[storyID]?.count ?? storyStats[storyID]?.comments ?? 0
     }
 
-    func isLiked(_ storyID: String) -> Bool { likedStories.contains(storyID) }
-    func likeCount(_ storyID: String) -> Int { isLiked(storyID) ? 1 : 0 }
-    func commentCount(_ storyID: String) -> Int { communityComments[storyID]?.count ?? 0 }
+    func comments(for storyID: String) -> [ReaderComment] { commentThreads[storyID] ?? [] }
 
-    /// Comments for one community story.
-    func comments(for storyID: String) -> Binding<[ReaderComment]> {
-        Binding(get: { self.communityComments[storyID] ?? [] }, set: { self.communityComments[storyID] = $0 })
+    /// Only published stories take new likes and comments.
+    func isPublic(_ storyID: String) -> Bool {
+        publishedIDs.contains(storyID)
+            || readingCommunity?.id == storyID
+            || communityFeed.contains { $0.id == storyID }
+            || communityHighlights?.contains { $0.id == storyID } == true
+    }
+
+    /// Refreshes counts for these stories. Failures keep the counts already shown.
+    func loadStats(for storyIDs: [String]) async {
+        let owner = supabase.auth.currentUser?.id
+        guard let stats = try? await api.stats(storyIDs: storyIDs), owner == supabase.auth.currentUser?.id else { return }
+        storyStats.merge(stats) { _, new in new }
+    }
+
+    func toggleLike(storyID: String) {
+        let before = storyStats[storyID] ?? StoryAPI.StoryStats()
+        var after = before
+        after.liked.toggle()
+        after.likes = max(0, before.likes + (after.liked ? 1 : -1))
+        storyStats[storyID] = after
+        socialError = nil
+        Task {
+            do {
+                try await api.setLiked(after.liked, storyID: storyID)
+            } catch {
+                if storyStats[storyID] == after { storyStats[storyID] = before }
+                socialError = "Couldn't save your like. \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func loadComments(storyID: String) async {
+        let owner = supabase.auth.currentUser?.id
+        do {
+            let comments = try await api.comments(storyID: storyID)
+            guard owner == supabase.auth.currentUser?.id else { return }
+            commentThreads[storyID] = comments
+            storyStats[storyID]?.comments = comments.count
+        } catch {
+            if !Self.isCancellation(error) { socialError = error.localizedDescription }
+        }
+    }
+
+    func postComment(storyID: String, text: String, chapter: Int, genre: Genre, spoiler: Bool, parentID: Int?) async throws {
+        let comment = try await api.postComment(storyID: storyID, text: text, chapter: chapter, genre: genre, spoiler: spoiler, parentID: parentID)
+        var thread = commentThreads[storyID] ?? []
+        if !thread.contains(where: { $0.id == comment.id }) { thread.append(comment) }
+        commentThreads[storyID] = thread
+        storyStats[storyID]?.comments = thread.count
+    }
+
+    func deleteComment(_ comment: ReaderComment, storyID: String) {
+        socialError = nil
+        Task {
+            do {
+                try await api.deleteComment(id: comment.id)
+                // Replies go with it (on delete cascade).
+                commentThreads[storyID]?.removeAll { $0.id == comment.id || $0.parentId == comment.id }
+                if let count = commentThreads[storyID]?.count { storyStats[storyID]?.comments = count }
+            } catch {
+                socialError = "Couldn't delete the comment. \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func toggleCommentLike(_ comment: ReaderComment, storyID: String) {
+        let liked = !comment.liked
+        updateComment(comment.id, storyID: storyID) { $0.liked = liked; $0.likes = max(0, $0.likes + (liked ? 1 : -1)) }
+        socialError = nil
+        Task {
+            do {
+                try await api.setCommentLiked(liked, commentID: comment.id)
+            } catch {
+                updateComment(comment.id, storyID: storyID) { $0.liked = !liked; $0.likes = max(0, $0.likes + (liked ? -1 : 1)) }
+                socialError = "Couldn't save your like. \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// A local-only change, such as revealing a spoiler.
+    func updateComment(_ id: Int, storyID: String, _ change: (inout ReaderComment) -> Void) {
+        guard let index = commentThreads[storyID]?.firstIndex(where: { $0.id == id }) else { return }
+        change(&commentThreads[storyID]![index])
     }
 }

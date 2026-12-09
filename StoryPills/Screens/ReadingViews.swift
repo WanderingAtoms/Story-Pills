@@ -31,16 +31,10 @@ struct ReadingView: View {
         return stride(from: 0, to: text.count, by: 2).map { Array(text[$0..<min($0 + 2, text.count)]) }
     }
 
-    /// Community stories have their own comments; your own stories still use the sample thread.
-    private var comments: Binding<[ReaderComment]> {
-        if let story = app.readingCommunity { return app.comments(for: story.id) }
-        return $app.readerComments
-    }
+    /// The story whose comments show here: the community story, or your own once it's saved.
+    private var commentStoryID: String? { app.readingCommunity?.id ?? app.currentStoryID }
 
-    private var commentCount: Int {
-        if let story = app.readingCommunity { return app.commentCount(story.id) }
-        return 12 + app.readerComments.filter(\.own).count
-    }
+    private var commentCount: Int { commentStoryID.map(app.commentCount) ?? 0 }
 
     private var nextHint: String {
         guard isLastPage else { return "Swipe or tap to turn the page" }
@@ -111,7 +105,7 @@ struct ReadingView: View {
                         Text("End of chapter \(app.chapter)")
                             .font(Theme.body(12, .semibold)).foregroundStyle(palette.faint)
                             .frame(maxWidth: .infinity).padding(.vertical, 18)
-                        CommentsPeek(comments: comments.wrappedValue) { commentsOpen = true }
+                        CommentsPeek(storyID: commentStoryID) { commentsOpen = true }
                     }
                 }
                 .padding(22)
@@ -161,8 +155,11 @@ struct ReadingView: View {
             .padding(.horizontal, 20).padding(.vertical, 10)
         }
         .onChange(of: app.chapter) { page = 0 }
+        .task(id: commentStoryID) {
+            if let commentStoryID { await app.loadComments(storyID: commentStoryID) }
+        }
         .sheet(isPresented: $commentsOpen) {
-            CommentsSheet(comments: comments, chapter: app.chapter, genre: app.genre)
+            CommentsSheet(storyID: commentStoryID, chapter: app.chapter, genre: app.genre)
         }
     }
 
@@ -338,7 +335,7 @@ struct EndingView: View {
             .padding(16)
             .glassCard()
 
-            CommentsPeek(comments: app.readerComments) { commentsOpen = true }.padding(.top, 16)
+            CommentsPeek(storyID: app.currentStoryID) { commentsOpen = true }.padding(.top, 16)
 
             if let storyID = app.currentStoryID {
                 PublishButton(storyID: storyID).padding(.top, 20)
@@ -351,8 +348,11 @@ struct EndingView: View {
                 .frame(maxWidth: .infinity).padding(.top, 14)
                 .buttonStyle(.plain)
         }
+        .task(id: app.currentStoryID) {
+            if let storyID = app.currentStoryID { await app.loadComments(storyID: storyID) }
+        }
         .sheet(isPresented: $commentsOpen) {
-            CommentsSheet(comments: $app.readerComments, chapter: app.journey.count, genre: app.journey.last ?? .mystery)
+            CommentsSheet(storyID: app.currentStoryID, chapter: app.journey.count, genre: app.journey.last ?? .mystery)
         }
     }
 }
@@ -360,9 +360,13 @@ struct EndingView: View {
 // MARK: - Comments
 
 struct CommentsPeek: View {
+    @EnvironmentObject private var app: AppState
     @Environment(\.palette) private var palette
-    let comments: [ReaderComment]
+    /// nil before the story is saved.
+    let storyID: String?
     let onViewAll: () -> Void
+
+    private var comments: [ReaderComment] { storyID.map(app.comments) ?? [] }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -372,12 +376,17 @@ struct CommentsPeek: View {
                 Button("View All Comments", action: onViewAll)
                     .font(Theme.body(12, .semibold)).foregroundStyle(Theme.lilac).buttonStyle(.plain)
             }
-            ForEach(comments.filter { $0.parentId == nil }.prefix(2)) { comment in
+            let roots = comments.filter { $0.parentId == nil }
+            if roots.isEmpty {
+                Text(emptyMessage).font(Theme.body(12)).foregroundStyle(palette.muted)
+            }
+            ForEach(roots.suffix(2).reversed()) { comment in
                 HStack(alignment: .top, spacing: 10) {
                     AvatarBadge(initials: comment.initials, size: 30)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(comment.name).font(Theme.body(12, .semibold)).foregroundStyle(palette.text)
-                        Text(comment.text).font(Theme.body(12)).foregroundStyle(palette.muted).lineLimit(2)
+                        Text(comment.spoiler ? "Contains spoilers" : comment.text)
+                            .font(Theme.body(12)).italic(comment.spoiler).foregroundStyle(palette.muted).lineLimit(2)
                     }
                 }
             }
@@ -385,26 +394,41 @@ struct CommentsPeek: View {
         .padding(14)
         .glassCard(cornerRadius: 18)
     }
+
+    private var emptyMessage: String {
+        if let storyID, app.isPublic(storyID) { return "No comments yet. Be the first to share your thoughts!" }
+        return "Publish this story to hear what other readers think."
+    }
 }
 
 struct CommentsSheet: View {
+    @EnvironmentObject private var app: AppState
     @Environment(\.palette) private var palette
     @Environment(\.dismiss) private var dismiss
-    @Binding var comments: [ReaderComment]
+    /// nil before the story is saved.
+    let storyID: String?
     let chapter: Int
     let genre: Genre
     var simple = false
-    var onSend: (() -> Void)? = nil
 
     @State private var tab = "Newest"
     @State private var draft = ""
     @State private var spoiler = false
     @State private var replyTo: Int?
+    @State private var loading = false
+    @State private var sending = false
+    @State private var sendError: String?
+    @State private var deleting: ReaderComment?
+
+    private var comments: [ReaderComment] { storyID.map(app.comments) ?? [] }
+    private var canPost: Bool { storyID.map(app.isPublic) ?? false }
 
     private var roots: [ReaderComment] {
         comments.filter { $0.parentId == nil }
-            .sorted { tab == "Top" ? $0.likes > $1.likes : $0.id > $1.id }
+            .sorted { tab == "Top" ? ($0.likes, $0.id) > ($1.likes, $1.id) : $0.id > $1.id }
     }
+
+    private var trimmedDraft: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -431,12 +455,18 @@ struct CommentsSheet: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     if roots.isEmpty {
-                        VStack(spacing: 8) {
-                            Image(systemName: "bubble.left.and.bubble.right").font(.system(size: 28))
-                            Text("No comments yet. Be the first to share your thoughts!").font(Theme.body(14))
+                        if loading {
+                            LoadingDots().frame(maxWidth: .infinity).padding(.top, 40)
+                        } else {
+                            VStack(spacing: 8) {
+                                Image(systemName: "bubble.left.and.bubble.right").font(.system(size: 28))
+                                Text(canPost ? "No comments yet. Be the first to share your thoughts!"
+                                             : "Publish this story to the community to hear what other readers think.")
+                                    .font(Theme.body(14)).multilineTextAlignment(.center)
+                            }
+                            .foregroundStyle(palette.muted)
+                            .frame(maxWidth: .infinity).padding(.top, 40)
                         }
-                        .foregroundStyle(palette.muted)
-                        .frame(maxWidth: .infinity).padding(.top, 40)
                     }
                     ForEach(roots) { comment in
                         commentRow(comment, reply: false)
@@ -447,43 +477,61 @@ struct CommentsSheet: View {
                 }
                 .padding(.vertical, 16)
             }
+            .refreshable { await reload() }
 
-            // Composer
-            VStack(alignment: .leading, spacing: 8) {
-                if let replyTo, let name = comments.first(where: { $0.id == replyTo })?.name {
-                    HStack {
-                        Text("Replying to \(name)").font(Theme.body(12)).foregroundStyle(palette.muted)
-                        Button { self.replyTo = nil } label: { Image(systemName: "xmark.circle.fill") }
-                            .buttonStyle(.plain).foregroundStyle(palette.faint)
-                    }
-                }
-                if !simple {
-                    Toggle("Contains Spoilers", isOn: $spoiler).font(Theme.body(12)).tint(Theme.violet)
-                }
-                HStack(spacing: 10) {
-                    AvatarBadge(initials: "AM", size: 32)
-                    TextField(replyTo == nil ? "Add a comment…" : "Write a reply…", text: $draft, axis: .vertical)
-                        .lineLimit(1...4)
-                        .font(Theme.body(14))
-                        .onChange(of: draft) { _, value in if value.count > 300 { draft = String(value.prefix(300)) } }
-                    Text("\(draft.count) / 300").font(Theme.body(10)).foregroundStyle(palette.faint)
-                    Button(action: send) {
-                        Image(systemName: "arrow.up").font(.system(size: 14, weight: .bold)).foregroundStyle(.white)
-                            .frame(width: 34, height: 34).background(Theme.primaryGradient, in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty)
-                    .opacity(draft.trimmingCharacters(in: .whitespaces).isEmpty ? 0.45 : 1)
-                }
-                .padding(10)
-                .glassCard(cornerRadius: 18)
+            if let error = sendError ?? app.socialError {
+                Text(error).font(Theme.body(12)).foregroundStyle(Genre.romance.accent)
+                    .padding(.bottom, 6)
             }
-            .padding(.bottom, 10)
+
+            if canPost { composer }
         }
         .padding(.horizontal, 20)
         .background(AppBackground())
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+        .task { await reload() }
+        .alert("Delete this comment?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
+            Button("Cancel", role: .cancel) {}
+            Button("Delete", role: .destructive) {
+                if let deleting, let storyID { app.deleteComment(deleting, storyID: storyID) }
+            }
+        } message: {
+            Text("Replies to it will be deleted too.")
+        }
+    }
+
+    private var composer: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let replyTo, let name = comments.first(where: { $0.id == replyTo })?.name {
+                HStack {
+                    Text("Replying to \(name)").font(Theme.body(12)).foregroundStyle(palette.muted)
+                    Button { self.replyTo = nil } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.plain).foregroundStyle(palette.faint)
+                }
+            }
+            if !simple {
+                Toggle("Contains Spoilers", isOn: $spoiler).font(Theme.body(12)).tint(Theme.violet)
+            }
+            HStack(spacing: 10) {
+                AvatarBadge(initials: app.profile.initials, size: 32)
+                TextField(replyTo == nil ? "Add a comment…" : "Write a reply…", text: $draft, axis: .vertical)
+                    .lineLimit(1...4)
+                    .font(Theme.body(14))
+                    .onChange(of: draft) { _, value in if value.count > 300 { draft = String(value.prefix(300)) } }
+                Text("\(draft.count) / 300").font(Theme.body(10)).foregroundStyle(palette.faint)
+                Button(action: send) {
+                    Image(systemName: "arrow.up").font(.system(size: 14, weight: .bold)).foregroundStyle(.white)
+                        .frame(width: 34, height: 34).background(Theme.primaryGradient, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(trimmedDraft.isEmpty || sending)
+                .opacity(trimmedDraft.isEmpty || sending ? 0.45 : 1)
+            }
+            .padding(10)
+            .glassCard(cornerRadius: 18)
+        }
+        .padding(.bottom, 10)
     }
 
     @ViewBuilder
@@ -501,15 +549,14 @@ struct CommentsSheet: View {
                     }
                     Text(comment.time).font(Theme.body(11)).foregroundStyle(palette.faint)
                     Spacer()
-                    if !simple {
+                    if canDelete(comment) {
                         Menu {
-                            Button("Report Comment", role: .none) {}
-                            if comment.own { Button("Delete", role: .destructive) { remove(comment.id) } }
+                            Button("Delete", role: .destructive) { deleting = comment }
                         } label: { Image(systemName: "ellipsis").foregroundStyle(palette.faint).frame(width: 24, height: 24) }
                     }
                 }
                 if comment.spoiler && !comment.revealed {
-                    Button { update(comment.id) { $0.revealed = true } } label: {
+                    Button { if let storyID { app.updateComment(comment.id, storyID: storyID) { $0.revealed = true } } } label: {
                         ZStack {
                             Text(comment.text).font(Theme.body(14)).blur(radius: 6)
                             Text("Tap to Reveal Spoiler").font(Theme.body(12, .bold)).foregroundStyle(Theme.lilac)
@@ -520,11 +567,12 @@ struct CommentsSheet: View {
                     Text(comment.text).font(Theme.body(14)).foregroundStyle(palette.text.opacity(0.9))
                 }
                 HStack(spacing: 16) {
-                    Button { update(comment.id) { $0.likes += $0.liked ? -1 : 1; $0.liked.toggle() } } label: {
+                    Button { if let storyID { app.toggleCommentLike(comment, storyID: storyID) } } label: {
                         Label("\(comment.likes)", systemImage: comment.liked ? "heart.fill" : "heart")
                             .foregroundStyle(comment.liked ? Genre.romance.accent : palette.faint)
                     }
-                    if !simple && !reply {
+                    .disabled(!canPost)
+                    if canPost && !reply {
                         Button("Reply") { replyTo = comment.id }.foregroundStyle(palette.faint)
                     }
                 }
@@ -534,24 +582,34 @@ struct CommentsSheet: View {
         }
     }
 
-    private func update(_ id: Int, _ change: (inout ReaderComment) -> Void) {
-        guard let index = comments.firstIndex(where: { $0.id == id }) else { return }
-        change(&comments[index])
+    /// Your own comments, or any comment on a story you wrote.
+    private func canDelete(_ comment: ReaderComment) -> Bool {
+        guard let storyID else { return false }
+        return comment.own || app.publishedIDs.contains(storyID) || app.currentStoryID == storyID
     }
 
-    private func remove(_ id: Int) {
-        comments.removeAll { $0.id == id || $0.parentId == id }
+    private func reload() async {
+        guard let storyID else { return }
+        loading = comments.isEmpty
+        await app.loadComments(storyID: storyID)
+        loading = false
     }
 
     private func send() {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        let new = ReaderComment(id: Int(Date().timeIntervalSince1970 * 1000), name: "Alex Morgan", initials: "AM", chapter: chapter, genre: genre, time: "Just now", text: text, likes: 0, spoiler: spoiler, own: true, parentId: replyTo)
-        withAnimation { comments.insert(new, at: 0) }
-        draft = ""
-        spoiler = false
-        replyTo = nil
-        tab = "Newest"
-        onSend?()
+        guard let storyID, !trimmedDraft.isEmpty, !sending else { return }
+        sending = true
+        sendError = nil
+        Task {
+            do {
+                try await app.postComment(storyID: storyID, text: trimmedDraft, chapter: chapter, genre: genre, spoiler: spoiler, parentID: replyTo)
+                draft = ""
+                spoiler = false
+                replyTo = nil
+                tab = "Newest"
+            } catch {
+                sendError = "Couldn't post your comment. \(error.localizedDescription)"
+            }
+            sending = false
+        }
     }
 }

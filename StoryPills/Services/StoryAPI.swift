@@ -100,7 +100,141 @@ struct StoryAPI {
         return reply.published
     }
 
+    // MARK: Likes and comments (tables in 20261208000000_likes_comments.sql; RLS checks who may write)
+
+    /// Like and comment counts for published stories, and which of them the reader has liked.
+    func stats(storyIDs: [String]) async throws -> [String: StoryStats] {
+        guard !storyIDs.isEmpty else { return [:] }
+        struct CountRow: Decodable { let story_id: String; let like_count, comment_count: Int }
+        struct LikeRow: Decodable { let story_id: String }
+        async let countRows: [CountRow] = supabase.from("story_social_counts")
+            .select("story_id, like_count, comment_count")
+            .in("story_id", values: storyIDs)
+            .execute()
+            .value
+        async let likeRows: [LikeRow] = myLikes(table: "story_likes", column: "story_id", ids: storyIDs)
+        let liked = Set(try await likeRows.map(\.story_id))
+        var stats: [String: StoryStats] = [:]
+        for row in try await countRows {
+            stats[row.story_id] = StoryStats(likes: row.like_count, comments: row.comment_count, liked: liked.contains(row.story_id))
+        }
+        return stats
+    }
+
+    func setLiked(_ liked: Bool, storyID: String) async throws {
+        if liked {
+            struct Row: Encodable { let story_id: String }
+            // user_id defaults to the signed-in user. Liking twice is harmless.
+            try await supabase.from("story_likes")
+                .upsert(Row(story_id: storyID), onConflict: "story_id,user_id", returning: .minimal, ignoreDuplicates: true)
+                .execute()
+        } else {
+            guard let userID = supabase.auth.currentUser?.id else { return }
+            try await supabase.from("story_likes")
+                .delete(returning: .minimal)
+                .eq("story_id", value: storyID)
+                .eq("user_id", value: userID)
+                .execute()
+        }
+    }
+
+    /// Every comment on a story, oldest first.
+    func comments(storyID: String) async throws -> [ReaderComment] {
+        let rows: [CommentRow] = try await supabase.from("story_comments_with_likes")
+            .select(CommentRow.columns + ", like_count")
+            .eq("story_id", value: storyID)
+            .order("id")
+            .execute()
+            .value
+        struct LikeRow: Decodable { let comment_id: Int }
+        let likes: [LikeRow] = try await myLikes(table: "comment_likes", column: "comment_id", ids: rows.map { String($0.id) })
+        let liked = Set(likes.map(\.comment_id))
+        return rows.map { $0.model(liked: liked.contains($0.id)) }
+    }
+
+    func postComment(storyID: String, text: String, chapter: Int, genre: Genre, spoiler: Bool, parentID: Int?) async throws -> ReaderComment {
+        struct Body: Encodable {
+            let story_id, body, genre: String
+            let chapter: Int
+            let spoiler: Bool
+            let parent_id: Int?
+        }
+        // The database sets the author and their name, so only the comment itself is sent.
+        let row: CommentRow = try await supabase.from("story_comments")
+            .insert(Body(story_id: storyID, body: text, genre: genre.rawValue, chapter: chapter, spoiler: spoiler, parent_id: parentID))
+            .select(CommentRow.columns)
+            .single()
+            .execute()
+            .value
+        return row.model(liked: false)
+    }
+
+    func deleteComment(id: Int) async throws {
+        try await supabase.from("story_comments").delete(returning: .minimal).eq("id", value: id).execute()
+    }
+
+    func setCommentLiked(_ liked: Bool, commentID: Int) async throws {
+        if liked {
+            struct Row: Encodable { let comment_id: Int }
+            try await supabase.from("comment_likes")
+                .upsert(Row(comment_id: commentID), onConflict: "comment_id,user_id", returning: .minimal, ignoreDuplicates: true)
+                .execute()
+        } else {
+            guard let userID = supabase.auth.currentUser?.id else { return }
+            try await supabase.from("comment_likes")
+                .delete(returning: .minimal)
+                .eq("comment_id", value: commentID)
+                .eq("user_id", value: userID)
+                .execute()
+        }
+    }
+
+    /// The signed-in user's rows in a likes table, for the given ids.
+    private func myLikes<Row: Decodable>(table: String, column: String, ids: [String]) async throws -> [Row] {
+        guard let userID = supabase.auth.currentUser?.id, !ids.isEmpty else { return [] }
+        return try await supabase.from(table)
+            .select(column)
+            .eq("user_id", value: userID)
+            .in(column, values: ids)
+            .execute()
+            .value
+    }
+
     // MARK: Types
+
+    struct StoryStats: Equatable {
+        var likes = 0
+        var comments = 0
+        var liked = false
+    }
+
+    private struct CommentRow: Decodable {
+        static let columns = "id, user_id, author_name, parent_id, chapter, genre, body, spoiler, created_at"
+
+        let id: Int
+        let user_id, author_name, genre, body, created_at: String
+        let parent_id: Int?
+        let chapter: Int
+        let spoiler: Bool
+        var like_count: Int?
+
+        func model(liked: Bool) -> ReaderComment {
+            let seconds = created_at.replacing(/\.\d+/, with: "")
+            return ReaderComment(
+                id: id,
+                name: author_name,
+                chapter: chapter,
+                genre: Genre(rawValue: genre) ?? .mystery,
+                createdAt: (try? Date(seconds, strategy: .iso8601)) ?? Date(),
+                text: body,
+                likes: like_count ?? 0,
+                liked: liked,
+                spoiler: spoiler,
+                own: user_id.lowercased() == supabase.auth.currentUser?.id.uuidString.lowercased(),
+                parentId: parent_id
+            )
+        }
+    }
 
     struct FeedPage {
         let stories: [CommunityStory]

@@ -128,7 +128,7 @@ struct LibraryBook: Identifiable, Hashable {
     let journey: [Genre]
 }
 
-/// A story its author published. Likes and comments are kept separately in `AppState`.
+/// A story its author published. Like and comment counts are kept separately in `AppState`.
 struct CommunityStory: Identifiable, Hashable {
     let id: String
     let title: String
@@ -148,13 +148,13 @@ struct CommunityStory: Identifiable, Hashable {
     }
 }
 
+/// A comment on a published story. Replies point at their thread's top comment.
 struct ReaderComment: Identifiable, Hashable {
     let id: Int
     let name: String
-    let initials: String
     let chapter: Int
     let genre: Genre
-    let time: String
+    let createdAt: Date
     let text: String
     var likes: Int
     var liked = false
@@ -162,6 +162,13 @@ struct ReaderComment: Identifiable, Hashable {
     var revealed = false
     var own = false
     var parentId: Int? = nil
+
+    var initials: String { UserProfile(name: name, email: "").initials }
+
+    var time: String {
+        if Date().timeIntervalSince(createdAt) < 60 { return "Just now" }
+        return createdAt.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated))
+    }
 }
 
 struct UserProfile: Codable, Equatable {

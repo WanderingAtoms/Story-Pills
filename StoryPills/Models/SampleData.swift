@@ -93,11 +93,4 @@ enum SampleData {
         LibraryBook(id: "letters", title: "Letters From Tomorrow", meta: "Romance · Novella", status: .completed, progress: 100, chapterLabel: "8 chapters · Completed", genre: .romance, summary: "Two strangers separated by seven years exchange letters through a library book that refuses to stay in either timeline.", journey: [.romance, .mystery, .romance, .humor, .fantasy]),
         LibraryBook(id: "moon", title: "The Cartographer's Moon", meta: "Fantasy · Short story", status: .completed, progress: 100, chapterLabel: "4 chapters · Completed", genre: .fantasy, summary: "A mapmaker charts a moon that changes its geography every night, revealing a path to a kingdom erased from history.", journey: [.fantasy, .mystery, .horror, .fantasy]),
     ]
-
-    static let readerComments: [ReaderComment] = [
-        ReaderComment(id: 1, name: "Sofia Reed", initials: "SR", chapter: 1, genre: .mystery, time: "2m ago", text: "That final line made me stop and reread the whole page. The atmosphere is so good.", likes: 18),
-        ReaderComment(id: 2, name: "Milo Chen", initials: "MC", chapter: 1, genre: .horror, time: "8m ago", text: "The detail about the shadow is going to matter later, isn't it?", likes: 11, spoiler: true),
-        ReaderComment(id: 3, name: "Alex Morgan", initials: "AM", chapter: 1, genre: .fantasy, time: "12m ago", text: "I love how the pill changed the mood without changing the opening.", likes: 7, own: true),
-        ReaderComment(id: 4, name: "Nora Vale", initials: "NV", chapter: 1, genre: .mystery, time: "10m ago", text: "Exactly what I was thinking.", likes: 3, parentId: 1),
-    ]
 }
