@@ -7,3 +7,4 @@ build/
 # Prototype
 node_modules/
 dist/
+.test-results/
