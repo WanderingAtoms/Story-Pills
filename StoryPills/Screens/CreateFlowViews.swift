@@ -254,7 +254,7 @@ struct StoryLoadingView: View {
     @Environment(\.palette) private var palette
     private let messages = ["A little magic is happening...", "Your story is coming to life...", "Mixing your next adventure..."]
     @State private var message = 0
-    private let timer = Timer.publish(every: 0.65, on: .main, in: .common).autoconnect()
+    private let timer = Timer.publish(every: 4, on: .main, in: .common).autoconnect()
 
     var body: some View {
         VStack(spacing: 28) {
@@ -280,6 +280,6 @@ struct StoryLoadingView: View {
             Spacer()
         }
         .padding(.horizontal, 28)
-        .onReceive(timer) { _ in withAnimation { message = (message + 1) % messages.count } }
+        .onReceive(timer) { _ in withAnimation(.easeInOut(duration: 0.8)) { message = (message + 1) % messages.count } }
     }
 }
