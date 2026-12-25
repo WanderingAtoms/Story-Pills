@@ -47,7 +47,7 @@ export function authorName(user: { user_metadata?: Record<string, unknown> }): s
   return clean || "Anonymous";
 }
 
-export async function logUsage(userId: string | null, kind: "concept" | "chapter" | "report", usage: Usage) {
+export async function logUsage(userId: string | null, kind: "concept" | "chapter" | "report" | "screening", usage: Usage) {
   const { error } = await admin.from("ai_usage").insert({
     user_id: userId,
     kind,

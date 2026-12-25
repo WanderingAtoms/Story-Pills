@@ -26,11 +26,11 @@ enum PrivacyPolicy {
         PolicySection(title: "What other readers can see", body: "Your stories are private unless you publish them. When you publish a story, every signed-in reader can see the whole story and your profile name. Comments also show your profile name. Your email address is never shown. You can take a published story down, or delete your comments, at any time."),
         PolicySection(title: "Who we share it with", points: [
             "Supabase hosts our database and sign-in system, and stores the information listed above.",
-            "Anthropic processes story topics and story text to write chapters, and reported stories, comments and report notes to check them.",
+            "Anthropic processes story topics and story text to write chapters, and the comments, published stories and report notes that need checking.",
             "Apple distributes the app and may share crash and usage reports with us, depending on your device settings.",
             "We may also share information if the law requires it or to protect someone's safety.",
         ]),
-        PolicySection(title: "Reporting and blocking", body: "You can report any community story or comment, and block any reader. Reported content is first checked automatically by Claude, which can hide it until a person reviews it. We may remove content or accounts that break our rules. If you think we got it wrong, email us. When you report something, we keep a copy of it with your reason so we can review it. We don't tell the author who reported them."),
+        PolicySection(title: "Reporting and blocking", body: "You can report any community story or comment, and block any reader. New comments and published stories are checked automatically by Claude before other readers can see them, and so is anything readers report. Claude can keep a post hidden until a person reviews it. We may remove content or accounts that break our rules. If you think we got it wrong, email us. When you report something, we keep a copy of it with your reason so we can review it. We don't tell the author who reported them."),
         PolicySection(title: "How long we keep it", body: "We keep your information while you have an account. When you delete your account, your profile, stories, comments, likes and blocks are permanently deleted from our database. Reports you sent and AI usage records stay without your name attached. Copies may remain in our hosting provider's backups for a limited time."),
         PolicySection(title: "Your choices", points: [
             "Delete your account in the app: Profile, then Delete account.",
