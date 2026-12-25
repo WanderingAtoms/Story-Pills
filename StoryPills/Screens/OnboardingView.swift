@@ -166,13 +166,22 @@ struct AuthView: View {
     @State private var sent = false
     @State private var sentMessage = "A reset link was sent to "
     @State private var formError: String?
+    @State private var showPrivacy = false
 
     init(initialMode: AuthMode) {
         _mode = State(initialValue: initialMode)
     }
 
+    /// Sign-up starts with a birth date.
+    private var needsAge: Bool { mode == .signup && !sent && !app.ageConfirmed }
+
     private var heading: (eyebrow: String, title: String, subtitle: String) {
-        switch mode {
+        if needsAge {
+            return app.ageBlocked
+                ? ("Thanks for stopping by", "You can't sign up right now", "Story Pills isn't available to you based on the birthday you entered.")
+                : ("Before you begin", "When's your birthday?", "We only use this to check your age. We don't save it.")
+        }
+        return switch mode {
         case .signup: ("Begin your journey", "Create your account", "Save every world you create and every path you choose.")
         case .login: ("Welcome back", "Return to your stories", "Your stories are waiting exactly where you left them.")
         case .forgot: ("Account recovery", "Reset your password", "We'll send a secure reset link to your email.")
@@ -196,7 +205,9 @@ struct AuthView: View {
             }
             .padding(.vertical, 20)
 
-            if sent {
+            if needsAge {
+                if !app.ageBlocked { BirthdayForm() }
+            } else if sent {
                 VStack(spacing: 12) {
                     Image(systemName: "checkmark")
                         .font(.system(size: 20, weight: .bold))
@@ -285,6 +296,20 @@ struct AuthView: View {
             .frame(maxWidth: .infinity)
             .padding(.top, 22)
 
+            if mode == .signup && !sent && !needsAge {
+                VStack(spacing: 4) {
+                    Text("Story ideas you type are sent to Claude, an AI by Anthropic, to write your story. By creating an account you agree to our Privacy Policy and to keep anything you share free of abusive or objectionable content.")
+                        .foregroundStyle(palette.muted)
+                    Button("Read the Privacy Policy") { showPrivacy = true }
+                        .foregroundStyle(Theme.lilac).fontWeight(.semibold)
+                        .buttonStyle(.plain)
+                }
+                .font(Theme.body(12))
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 18)
+            }
+
             Text("Your account is secured by Supabase. Your password is never stored on this device.")
                 .font(Theme.body(11))
                 .foregroundStyle(palette.faint)
@@ -292,6 +317,8 @@ struct AuthView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.top, 14)
         }
+        .sheet(isPresented: $showPrivacy) { PrivacyPolicySheet() }
+        .onAppear { app.refreshAgeBlock() }
         .background(alignment: .topTrailing) {
             Circle().fill(Theme.violet.opacity(0.25)).frame(width: 300).blur(radius: 80).offset(x: 80, y: -60)
         }
@@ -354,6 +381,30 @@ struct AuthView: View {
             } catch {
                 withAnimation { formError = error.localizedDescription }
             }
+        }
+    }
+}
+
+// MARK: - Birthday (before sign-up)
+
+/// Asks neutrally, without saying which ages are allowed, so people answer truthfully.
+private struct BirthdayForm: View {
+    @EnvironmentObject private var app: AppState
+    @State private var birthDate = Date()
+    @State private var changed = false
+
+    var body: some View {
+        VStack(spacing: 18) {
+            DatePicker("Birthday", selection: $birthDate, in: ...Date(), displayedComponents: .date)
+                .datePickerStyle(.wheel)
+                .labelsHidden()
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+                .glassCard(cornerRadius: 18)
+                .onChange(of: birthDate) { changed = true }
+            Button { withAnimation { app.checkAge(birthDate: birthDate) } } label: { PrimaryLabel(title: "Continue") }
+                .buttonStyle(.primary)
+                .disabled(!changed)
         }
     }
 }

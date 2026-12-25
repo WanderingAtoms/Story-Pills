@@ -69,7 +69,7 @@ struct StoryAPI {
     /// One page of published stories, newest first. `before` is the previous page's `nextCursor`.
     func communityFeed(genre: Genre?, before cursor: String?, limit: Int = feedPageSize) async throws -> FeedPage {
         var query = supabase.from("community_stories")
-            .select("story_id, author_name, title, description, opening, motif, length_name, total_chapters, genres, published_at")
+            .select("story_id, user_id, author_name, title, description, opening, motif, length_name, total_chapters, genres, published_at")
         if let genre { query = query.contains("genres", value: [genre.rawValue]) }
         if let cursor { query = query.lt("published_at", value: cursor) }
         let rows: [CommunityRow] = try await query
@@ -189,6 +189,55 @@ struct StoryAPI {
         }
     }
 
+    // MARK: Safety (20261225225950_safety.sql)
+
+    /// Reports a community story or comment. The database hides it from this reader afterwards.
+    func report(_ target: ReportTarget, reason: ReportReason, details: String) async throws {
+        struct Params: Encodable {
+            let p_story_id: String
+            let p_reason: String
+            let p_comment_id: Int?
+            let p_details: String
+        }
+        let params: Params
+        switch target {
+        case .story(let story):
+            params = Params(p_story_id: story.id, p_reason: reason.rawValue, p_comment_id: nil, p_details: details)
+        case .comment(let comment, let storyID):
+            params = Params(p_story_id: storyID, p_reason: reason.rawValue, p_comment_id: comment.id, p_details: details)
+        }
+        try await supabase.rpc("report_content", params: params).execute()
+    }
+
+    /// Hides two readers' stories and comments from each other.
+    func block(userID: String, name: String) async throws {
+        struct Row: Encodable { let blocked_id, blocked_name: String }
+        let shown = String(name.prefix(60))
+        try await supabase.from("user_blocks")
+            .upsert(Row(blocked_id: userID, blocked_name: shown.isEmpty ? "Reader" : shown),
+                    onConflict: "blocker_id,blocked_id", returning: .minimal, ignoreDuplicates: true)
+            .execute()
+    }
+
+    func unblock(userID: String) async throws {
+        try await supabase.from("user_blocks").delete(returning: .minimal).eq("blocked_id", value: userID).execute()
+    }
+
+    func blockedReaders() async throws -> [BlockedReader] {
+        struct Row: Decodable { let blocked_id, blocked_name: String }
+        let rows: [Row] = try await supabase.from("user_blocks")
+            .select("blocked_id, blocked_name")
+            .order("created_at", ascending: false)
+            .execute()
+            .value
+        return rows.map { BlockedReader(id: $0.blocked_id, name: $0.blocked_name) }
+    }
+
+    /// Permanently deletes the signed-in user and everything they made.
+    func deleteAccount() async throws {
+        try await supabase.rpc("delete_account").execute()
+    }
+
     /// The signed-in user's rows in a likes table, for the given ids.
     private func myLikes<Row: Decodable>(table: String, column: String, ids: [String]) async throws -> [Row] {
         guard let userID = supabase.auth.currentUser?.id, !ids.isEmpty else { return [] }
@@ -222,6 +271,7 @@ struct StoryAPI {
             let seconds = created_at.replacing(/\.\d+/, with: "")
             return ReaderComment(
                 id: id,
+                authorID: user_id,
                 name: author_name,
                 chapter: chapter,
                 genre: Genre(rawValue: genre) ?? .mystery,
@@ -243,7 +293,7 @@ struct StoryAPI {
     }
 
     private struct CommunityRow: Decodable {
-        let story_id, author_name, title, description, opening, motif, length_name, published_at: String
+        let story_id, user_id, author_name, title, description, opening, motif, length_name, published_at: String
         let total_chapters: Int
         let genres: [String]
 
@@ -255,6 +305,7 @@ struct StoryAPI {
             let seconds = published_at.replacing(/\.\d+/, with: "")
             return CommunityStory(
                 id: story_id,
+                authorID: user_id,
                 title: title,
                 author: author_name,
                 genres: genres.compactMap(Genre.init(rawValue:)),

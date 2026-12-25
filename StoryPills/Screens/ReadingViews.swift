@@ -419,6 +419,8 @@ struct CommentsSheet: View {
     @State private var sending = false
     @State private var sendError: String?
     @State private var deleting: ReaderComment?
+    @State private var reporting: ReportTarget?
+    @State private var blocking: ReaderComment?
 
     private var comments: [ReaderComment] { storyID.map(app.comments) ?? [] }
     private var canPost: Bool { storyID.map(app.isPublic) ?? false }
@@ -499,6 +501,13 @@ struct CommentsSheet: View {
         } message: {
             Text("Replies to it will be deleted too.")
         }
+        .sheet(item: $reporting) { ReportSheet(target: $0) }
+        .blockAlert(
+            name: blocking?.name ?? "this reader",
+            isPresented: Binding(get: { blocking != nil }, set: { if !$0 { blocking = nil } })
+        ) {
+            if let blocking { block(blocking) }
+        }
     }
 
     private var composer: some View {
@@ -549,10 +558,17 @@ struct CommentsSheet: View {
                     }
                     Text(comment.time).font(Theme.body(11)).foregroundStyle(palette.faint)
                     Spacer()
-                    if canDelete(comment) {
+                    if canDelete(comment) || !comment.own {
                         Menu {
-                            Button("Delete", role: .destructive) { deleting = comment }
+                            if !comment.own, let storyID {
+                                Button("Report Comment", systemImage: "flag") { reporting = .comment(comment, storyID: storyID) }
+                                Button("Block \(comment.name)", systemImage: "hand.raised", role: .destructive) { blocking = comment }
+                            }
+                            if canDelete(comment) {
+                                Button("Delete", systemImage: "trash", role: .destructive) { deleting = comment }
+                            }
                         } label: { Image(systemName: "ellipsis").foregroundStyle(palette.faint).frame(width: 24, height: 24) }
+                            .accessibilityLabel("Comment options")
                     }
                 }
                 if comment.spoiler && !comment.revealed {
@@ -586,6 +602,14 @@ struct CommentsSheet: View {
     private func canDelete(_ comment: ReaderComment) -> Bool {
         guard let storyID else { return false }
         return comment.own || app.publishedIDs.contains(storyID) || app.currentStoryID == storyID
+    }
+
+    private func block(_ comment: ReaderComment) {
+        sendError = nil
+        Task {
+            do { try await app.block(userID: comment.authorID, name: comment.name) }
+            catch { sendError = "Couldn't block \(comment.name). \(error.localizedDescription)" }
+        }
     }
 
     private func reload() async {

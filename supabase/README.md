@@ -15,10 +15,11 @@ iPhone app ──(Supabase Swift SDK)──▶ Supabase Auth          (sign up /
 
 | Path | What it is |
 | --- | --- |
-| `migrations/` | Database tables (`stories`, `chapters`, `community_stories`, `ai_usage`) and security rules. |
+| `migrations/` | Database tables (`stories`, `chapters`, `community_stories`, `ai_usage`, `content_reports`, `user_blocks`) and security rules. |
 | `functions/concepts/` | Writes a story idea (title, summary, opening). Needs a logged-in user. |
 | `functions/chapters/` | Writes the next chapter, reads the story so far from the database, and saves the chapter before returning it. |
 | `functions/publish/` | Publishes a completed story to the community, or takes it down. |
+| `functions/check-reports/` | First check of reported content. Called by the database, not the app. |
 | `functions/_shared/storyteller.ts` | The only file that calls Claude: prompts, model, output format. |
 
 **Security:** the app can only *read* (and delete) the signed-in user's own rows, plus *read*
@@ -34,7 +35,7 @@ Install the CLI once: `brew install supabase/tap/supabase`, then `supabase login
 
 | Task | Command |
 | --- | --- |
-| Deploy function changes | `supabase functions deploy concepts chapters publish --no-verify-jwt` |
+| Deploy function changes | `supabase functions deploy concepts chapters publish check-reports --no-verify-jwt` |
 | Apply a new migration | add a file to `migrations/`, then `supabase db push --remote` |
 | Change model / settings | `supabase secrets set STORY_MODEL=claude-haiku-5-5 WORDS_PER_CHAPTER=800` |
 | Replace the Claude key | `supabase secrets set ANTHROPIC_API_KEY=sk-ant-...` |
@@ -43,6 +44,37 @@ Install the CLI once: `brew install supabase/tap/supabase`, then `supabase login
 
 `--no-verify-jwt` is intentional: the functions check the login themselves
 (`requireUser` in `functions/_shared/http.ts`), which works with Supabase's newer key types.
+
+## Reviewing reports
+
+Readers can report community stories and comments. The `check-reports` function has Claude look
+at each one within a minute or so:
+
+| `status` | Meaning |
+| --- | --- |
+| `open` | Not checked yet |
+| `hidden` | Clearly broke the rules, so it was hidden from everyone but its author |
+| `review` | Needs a person: the checker was unsure (also hidden), kept failing, or 3 readers disagreed with an "ok" |
+| `dismissed` | It was fine and stays up |
+| `removed` | A person took it down |
+
+The checker never deletes anything. Someone should decide on `hidden` and `review` reports within
+24 hours, which is what Apple expects. Dashboard → SQL Editor, with the report's `id`:
+
+```sql
+select id, kind, status, reason, check_reason, content from public.content_reports
+ where status in ('open', 'hidden', 'review') order by id;
+
+select public.resolve_report(12, 'remove');   -- take it down; a story can't be published again
+select public.resolve_report(12, 'dismiss');  -- keep it, or restore it if it was hidden
+```
+
+**Email alerts** (optional) need a [Resend](https://resend.com) account and these secrets:
+`RESEND_API_KEY`, `REPORT_ALERT_TO`, and `REPORT_ALERT_FROM` (an address on your Resend domain).
+
+To remove a person, delete or ban them under Authentication → Users. Deleting removes their content too.
+
+Blocks work in both directions: neither reader sees the other's stories or comments.
 
 ## Email confirmation
 
