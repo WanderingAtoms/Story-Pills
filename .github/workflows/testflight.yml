@@ -1,0 +1,82 @@
+# Builds Story Pills on a GitHub-hosted Mac and uploads it to TestFlight.
+# Save as .github/workflows/testflight.yml on the main branch.
+# Run it from the Actions tab: TestFlight > Run workflow.
+#
+# Repository secrets needed (Settings > Secrets and variables > Actions):
+#   ASC_KEY_ID      Key ID of an App Store Connect team API key with the Admin role
+#   ASC_ISSUER_ID   Issuer ID shown above the list of keys
+#   ASC_KEY_P8      Full text of the downloaded .p8 file, BEGIN and END lines included
+name: TestFlight
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: testflight
+
+jobs:
+  upload:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      # Signing happens in the upload step, so no test device needs registering.
+      - name: Build the app
+        run: |
+          xcodebuild archive \
+            -project StoryPills.xcodeproj \
+            -scheme StoryPills \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/StoryPills.xcarchive" \
+            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" \
+            DEVELOPMENT_TEAM=8JCWZSA87U \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Sign and upload to TestFlight
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          umask 077
+          key_file="$RUNNER_TEMP/AuthKey.p8"
+          trap 'rm -f "$key_file"' EXIT
+          printf '%s\n' "$ASC_KEY_P8" > "$key_file"
+
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>app-store-connect</string>
+            <key>destination</key>
+            <string>upload</string>
+            <key>signingStyle</key>
+            <string>automatic</string>
+            <key>teamID</key>
+            <string>8JCWZSA87U</string>
+            <key>manageAppVersionAndBuildNumber</key>
+            <false/>
+          </dict>
+          </plist>
+          PLIST
+
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/StoryPills.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$key_file" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
