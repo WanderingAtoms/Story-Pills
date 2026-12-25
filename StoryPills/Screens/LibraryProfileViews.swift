@@ -184,6 +184,12 @@ struct ProfileView: View {
     @EnvironmentObject private var app: AppState
     @Environment(\.palette) private var palette
     @State private var notifications = true
+    @State private var sheet: ProfileSheet?
+
+    private enum ProfileSheet: String, Identifiable {
+        case blocked, privacy, deleteAccount
+        var id: String { rawValue }
+    }
 
     var body: some View {
         ScreenScroll(bottomInset: 110) {
@@ -237,6 +243,14 @@ struct ProfileView: View {
             .glassCard(cornerRadius: 18)
 
             VStack(spacing: 0) {
+                linkRow("Blocked readers", subtitle: "People whose posts you've hidden") { sheet = .blocked }
+                Divider().overlay(palette.surfaceBorder)
+                linkRow("Privacy Policy", subtitle: "What we collect and why") { sheet = .privacy }
+            }
+            .glassCard(cornerRadius: 18)
+            .padding(.top, 15)
+
+            VStack(spacing: 0) {
                 row(icon: nil, tint: .clear, title: "About Story Pills", subtitle: "Version 1.0 · Made for dreamers") {
                     Image(systemName: "chevron.right").foregroundStyle(palette.faint)
                 }
@@ -247,10 +261,28 @@ struct ProfileView: View {
                     }
                 }
                 .buttonStyle(.plain)
+                Divider().overlay(palette.surfaceBorder)
+                linkRow("Delete account", subtitle: "Permanently erase your account and stories", titleColor: Color(hex: 0xFF7A9A)) { sheet = .deleteAccount }
             }
             .glassCard(cornerRadius: 18)
             .padding(.top, 15)
         }
+        .sheet(item: $sheet) { sheet in
+            switch sheet {
+            case .blocked: BlockedReadersSheet()
+            case .privacy: PrivacyPolicySheet()
+            case .deleteAccount: DeleteAccountSheet()
+            }
+        }
+    }
+
+    private func linkRow(_ title: String, subtitle: String, titleColor: Color? = nil, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            row(icon: nil, tint: .clear, title: title, subtitle: subtitle, titleColor: titleColor) {
+                Image(systemName: "chevron.right").foregroundStyle(palette.faint)
+            }
+        }
+        .buttonStyle(.plain)
     }
 
     private func stat(_ value: String, _ label: String) -> some View {

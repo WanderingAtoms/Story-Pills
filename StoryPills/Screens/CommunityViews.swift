@@ -76,7 +76,7 @@ struct CommunityView: View {
                     Text(story.sharedAgo).font(Theme.body(11)).foregroundStyle(palette.faint)
                 }
                 Spacer()
-                Image(systemName: "ellipsis").foregroundStyle(palette.faint)
+                StoryMenu(story: story)
             }
             MotifArt(motif: story.motif, accent: story.genres.first?.summaryAccent ?? Theme.violet)
                 .frame(height: 170)
@@ -132,7 +132,7 @@ struct CommunityPreviewView: View {
 
     private func preview(_ story: CommunityStory) -> some View {
         ScreenScroll {
-            TopBar(title: "Story opening", onBack: { app.go(.community) })
+            TopBar(title: "Story opening", onBack: { app.go(.community) }) { StoryMenu(story: story) }
             HeadingBlock(eyebrow: "Take a peek inside", line1: "Take a Peek", line2: "Inside ✨")
 
             VStack(alignment: .leading, spacing: 0) {
@@ -216,7 +216,7 @@ struct PublishButton: View {
         } message: {
             Text(published
                 ? "Other readers won't be able to open it anymore. It stays in your library."
-                : "Every Story Pills reader will be able to read the whole story and see your profile name. You can remove it at any time.")
+                : "Every Story Pills reader will be able to read the whole story and see your profile name. You can remove it at any time. Stories that break the community rules may be taken down.")
         }
     }
 

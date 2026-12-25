@@ -186,6 +186,34 @@ final class AppState: ObservableObject {
         go(.auth)
     }
 
+    // MARK: Age check
+
+    /// Story Pills is for adults. Set once the birth date entered before sign-up passes; the
+    /// date itself is never stored or sent.
+    @Published private(set) var ageConfirmed = false
+    private static let ageBlockedKey = "story-pills-age-blocked-at"
+
+    /// True for a day after an under-18 birth date, so going back doesn't allow a second guess.
+    /// It expires so that an adult who picked the wrong year isn't locked out for good.
+    @Published private(set) var ageBlocked = AppState.isAgeBlocked()
+
+    private static func isAgeBlocked() -> Bool {
+        guard let since = UserDefaults.standard.object(forKey: ageBlockedKey) as? Date else { return false }
+        return Date().timeIntervalSince(since) < 24 * 60 * 60
+    }
+
+    func refreshAgeBlock() { ageBlocked = Self.isAgeBlocked() }
+
+    func checkAge(birthDate: Date) {
+        let age = Calendar(identifier: .gregorian).dateComponents([.year], from: birthDate, to: Date()).year ?? 0
+        if age >= 18 {
+            ageConfirmed = true
+        } else {
+            UserDefaults.standard.set(Date(), forKey: Self.ageBlockedKey)
+            ageBlocked = true
+        }
+    }
+
     /// Where email links send the user. Must be listed under Authentication → URL Configuration
     /// → Redirect URLs in the Supabase dashboard.
     static let authRedirect = URL(string: "storypills://auth-callback")!
@@ -194,7 +222,7 @@ final class AppState: ObservableObject {
 
     /// Creates an account. Returns false when Supabase wants the email confirmed first.
     func signUp(name: String, email: String, password: String) async throws -> Bool {
-        let response = try await supabase.auth.signUp(email: email, password: password, data: ["name": .string(name)], redirectTo: Self.authRedirect)
+        let response = try await supabase.auth.signUp(email: email, password: password, data: ["name": .string(name), "confirmed_18_plus": .bool(true)], redirectTo: Self.authRedirect)
         guard case .session(let session) = response else { return false }
         finishSignIn(session.user)
         return true
@@ -253,6 +281,7 @@ final class AppState: ObservableObject {
         feedRequest += 1 // drop any feed reply still on its way
         communityFeed = []
         communityHighlights = nil
+        ageConfirmed = false // the next sign-up may be someone else
         communityFilter = nil
         communityCursor = nil
         communityLoading = false
@@ -572,6 +601,73 @@ final class AppState: ObservableObject {
                 socialError = "Couldn't save your like. \(error.localizedDescription)"
             }
         }
+    }
+
+    // MARK: Safety
+
+    /// True for your own content, which can't be reported or blocked.
+    func isMe(_ userID: String) -> Bool {
+        supabase.auth.currentUser?.id.uuidString.lowercased() == userID.lowercased()
+    }
+
+    func report(_ target: ReportTarget, reason: ReportReason, details: String) async throws {
+        try await api.report(target, reason: reason, details: details)
+    }
+
+    /// The database already hides reported content from this reader; this updates what is on
+    /// screen. Separate from `report` so the thank-you message can finish first.
+    func hideReported(_ target: ReportTarget) {
+        switch target {
+        case .story(let story):
+            hideStories { $0.id == story.id }
+        case .comment(let comment, let storyID):
+            hideComments(in: storyID) { $0.id == comment.id }
+        }
+    }
+
+    func block(userID: String, name: String) async throws {
+        try await api.block(userID: userID, name: name)
+        hideStories { $0.authorID == userID }
+        for storyID in Array(commentThreads.keys) {
+            hideComments(in: storyID) { $0.authorID == userID }
+        }
+    }
+
+    func unblock(_ reader: BlockedReader) async throws {
+        try await api.unblock(userID: reader.id)
+    }
+
+    func blockedReaders() async throws -> [BlockedReader] {
+        try await api.blockedReaders()
+    }
+
+    /// Deletes the account on the server, then signs out here.
+    func deleteAccount() async throws {
+        try await api.deleteAccount()
+        logout()
+        profile = UserProfile(name: "", email: "")
+        authMode = .signup
+    }
+
+    /// Drops hidden stories at once, and leaves one that is open.
+    private func hideStories(_ hidden: (CommunityStory) -> Bool) {
+        communityFeed.removeAll(where: hidden)
+        communityHighlights?.removeAll(where: hidden)
+        let previewing = screen == .communityPreview && selectedCommunity.map(hidden) == true
+        let reading = screen == .reading && readingCommunity.map(hidden) == true
+        if previewing || reading { go(.community) }
+    }
+
+    /// Drops hidden comments and their replies.
+    private func hideComments(in storyID: String, _ hidden: (ReaderComment) -> Bool) {
+        guard let thread = commentThreads[storyID] else { return }
+        let gone = Set(thread.filter(hidden).map(\.id))
+        let kept = thread.filter { comment in
+            if let parentId = comment.parentId, gone.contains(parentId) { return false }
+            return !gone.contains(comment.id)
+        }
+        commentThreads[storyID] = kept
+        storyStats[storyID]?.comments = kept.count
     }
 
     /// A local-only change, such as revealing a spoiler.

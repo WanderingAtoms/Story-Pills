@@ -131,6 +131,8 @@ struct LibraryBook: Identifiable, Hashable {
 /// A story its author published. Like and comment counts are kept separately in `AppState`.
 struct CommunityStory: Identifiable, Hashable {
     let id: String
+    /// The author's account, used for blocking.
+    let authorID: String
     let title: String
     let author: String
     let genres: [Genre]
@@ -151,6 +153,8 @@ struct CommunityStory: Identifiable, Hashable {
 /// A comment on a published story. Replies point at their thread's top comment.
 struct ReaderComment: Identifiable, Hashable {
     let id: Int
+    /// The commenter's account, used for blocking.
+    let authorID: String
     let name: String
     let chapter: Int
     let genre: Genre
@@ -169,6 +173,41 @@ struct ReaderComment: Identifiable, Hashable {
         if Date().timeIntervalSince(createdAt) < 60 { return "Just now" }
         return createdAt.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated))
     }
+}
+
+/// Something a reader is reporting.
+enum ReportTarget: Identifiable, Hashable {
+    case story(CommunityStory)
+    case comment(ReaderComment, storyID: String)
+
+    var id: String {
+        switch self {
+        case .story(let story): "story-\(story.id)"
+        case .comment(let comment, _): "comment-\(comment.id)"
+        }
+    }
+}
+
+/// Raw values match the `reason` check in the `content_reports` table.
+enum ReportReason: String, CaseIterable, Identifiable {
+    case sexual, violence, hate, harassment, spam, other
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .sexual: "Sexual content"
+        case .violence: "Violence or self-harm"
+        case .hate: "Hate or discrimination"
+        case .harassment: "Harassment or bullying"
+        case .spam: "Spam or misleading"
+        case .other: "Something else"
+        }
+    }
+}
+
+struct BlockedReader: Identifiable, Hashable {
+    let id: String
+    let name: String
 }
 
 struct UserProfile: Codable, Equatable {
