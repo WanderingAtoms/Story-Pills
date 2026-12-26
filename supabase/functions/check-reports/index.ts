@@ -1,9 +1,10 @@
 // POST /functions/v1/check-reports
 //
-// Called by the database when a reader reports something, and every few minutes while
-// anything is waiting (migrations/20261225230344_report_checker.sql). Not for the app.
+// Called by the database when a reader reports something or posts to the community, and every
+// few minutes while anything is waiting (migrations/20261225230344_report_checker.sql and
+// 20261225235816_post_filter.sql). Not for the app.
 //
-// Checks waiting reports with Claude, then emails a person about anything it hid.
+// Checks what is waiting with Claude, then emails a person about anything hidden.
 // It never deletes content.
 import { admin, handle, HttpError, json, logUsage } from "../_shared/http.ts";
 import { checkReport, StoryRefusedError } from "../_shared/storyteller.ts";
@@ -42,7 +43,7 @@ async function check(report: Report): Promise<string> {
       details: report.details,
       content: await reportedText(report),
     });
-    await logUsage(null, "report", result.usage);
+    await logUsage(null, report.reason === "screening" ? "screening" : "report", result.usage);
     ({ verdict, reason } = result.check);
   } catch (err) {
     if (!(err instanceof StoryRefusedError)) throw err;
@@ -76,8 +77,10 @@ async function sendAlerts(): Promise<number> {
 
   const text = reports.map((r) =>
     [
-      `Report ${r.id}: ${r.kind}, reported as "${r.reason}"`,
-      r.status === "hidden" ? "The checker hid it from everyone." : "It needs your decision.",
+      r.reason === "screening"
+        ? `Report ${r.id}: new ${r.kind}, held before other readers could see it`
+        : `Report ${r.id}: ${r.kind}, reported as "${r.reason}"`,
+      r.status === "hidden" ? "The checker thinks it breaks the rules." : "It needs your decision.",
       `Checker's note: ${r.check_reason ?? "none"}`,
       r.details ? `Reader's note: ${r.details}` : "",
       `What was reported:\n${r.content.slice(0, 600)}`,

@@ -19,7 +19,7 @@ iPhone app ──(Supabase Swift SDK)──▶ Supabase Auth          (sign up /
 | `functions/concepts/` | Writes a story idea (title, summary, opening). Needs a logged-in user. |
 | `functions/chapters/` | Writes the next chapter, reads the story so far from the database, and saves the chapter before returning it. |
 | `functions/publish/` | Publishes a completed story to the community, or takes it down. |
-| `functions/check-reports/` | First check of reported content. Called by the database, not the app. |
+| `functions/check-reports/` | First check of reported content and new posts. Called by the database, not the app. |
 | `functions/_shared/storyteller.ts` | The only file that calls Claude: prompts, model, output format. |
 
 **Security:** the app can only *read* (and delete) the signed-in user's own rows, plus *read*
@@ -67,6 +67,23 @@ select id, kind, status, reason, check_reason, content from public.content_repor
 
 select public.resolve_report(12, 'remove');   -- take it down; a story can't be published again
 select public.resolve_report(12, 'dismiss');  -- keep it, or restore it if it was hidden
+```
+
+### New posts
+
+New comments and newly published stories go through the same check before anyone but the author
+can see them, normally within seconds. They are in `content_reports` with `reason` = `screening`,
+and the statuses and commands above work the same way (`dismiss` lets the post appear). Approved
+comments are not kept there. An approved story isn't checked again if it is republished.
+
+If Claude can't be reached, new posts stay hidden until a check succeeds or, after 5 tries, a
+person decides. To switch the filter off:
+
+```sql
+alter table public.story_comments    disable trigger story_comments_screen_hold;
+alter table public.story_comments    disable trigger story_comments_screen;
+alter table public.community_stories disable trigger community_stories_screen_hold;
+alter table public.community_stories disable trigger community_stories_screen;
 ```
 
 **Email alerts** (optional) need a [Resend](https://resend.com) account and these secrets:
